@@ -46,6 +46,7 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>synchronous amount validation at the call boundary;</li>
+ *   <li>synchronous refusal of a transfer whose source equals its destination;</li>
  *   <li>a synchronous pre-authorisation interceptor pass before the async op;</li>
  *   <li>post-commit, non-cancellable economy events after the future resolves.</li>
  * </ul>
@@ -229,12 +230,14 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
+        requireDistinctAccounts(from, to);
         return transferInternal(from, to, amount, defaultCurrency(), null,
                 () -> delegate.transfer(from, to, amount));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason) {
+        requireDistinctAccounts(from, to);
         return transferInternal(from, to, amount, defaultCurrency(), reason,
                 () -> delegate.transfer(from, to, amount, reason));
     }
@@ -304,6 +307,7 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
+        requireDistinctAccounts(from, to);
         return idempotent(from, amount, TransactionType.TRANSFER_OUT, () -> tx.transferIdempotent(from, to, amount, operationId));
     }
 
@@ -406,8 +410,8 @@ public final class EconomyDispatcher implements
     }
 
     /**
-     * Transfers fire two events — {@code TRANSFER_OUT} for the source and
-     * {@code TRANSFER_IN} for the recipient — and run the interceptor for both
+     * Transfers fire two events ({@code TRANSFER_OUT} for the source and
+     * {@code TRANSFER_IN} for the recipient) and run the interceptor for both
      * legs, so either endpoint can be vetoed. The recipient leg's transaction is
      * built from a real post-commit balance read (never a fabricated balance);
      * failures of that read are swallowed so they cannot mask a successful
@@ -417,6 +421,7 @@ public final class EconomyDispatcher implements
             UUID from, UUID to, BigDecimal amount, Currency currency, @Nullable String reason,
             Supplier<CompletableFuture<EconomyResult>> op) {
 
+        requireDistinctAccounts(from, to);
         AmountValidator.validateMagnitude(amount, currency);
         CallerToken caller = CallerToken.current();
         Map<String, String> metadata = TransactionContext.currentMetadata();
@@ -526,6 +531,12 @@ public final class EconomyDispatcher implements
                 original.id(), original.type(), original.actor(), original.target(), original.currency(),
                 original.amount(), original.balanceBefore(), original.balanceAfter(), original.reason(),
                 merged, original.timestamp());
+    }
+
+    private static void requireDistinctAccounts(UUID from, UUID to) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
+        }
     }
 
     private void requireCapability(Capability capability) {

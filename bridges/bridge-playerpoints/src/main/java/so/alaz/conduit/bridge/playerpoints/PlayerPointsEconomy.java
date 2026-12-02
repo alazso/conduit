@@ -229,6 +229,9 @@ public final class PlayerPointsEconomy implements Economy {
     }
 
     private CompletableFuture<EconomyResult> transferInternal(UUID from, UUID to, BigDecimal amount, @Nullable String reason) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
+        }
         return async(() -> locks.withLocks(from, to, () -> {
             if (!backend.hasAccount(from)) {
                 return new EconomyResult.AccountNotFound(from);

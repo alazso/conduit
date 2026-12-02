@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -189,5 +190,28 @@ public abstract class AbstractEconomyConformanceTest {
         assertThat(balances).containsOnlyKeys(a, b);
         assertThat(balances.get(a).amount()).isEqualByComparingTo("10.00");
         assertThat(balances.get(b).amount()).isEqualByComparingTo("20.00");
+    }
+
+    @Test
+    void transfer_to_the_same_account_is_refused_and_changes_nothing() {
+        UUID account = UUID.randomUUID();
+        fund(account, "100.00");
+
+        assertRefused(() -> economy.transfer(account, account, money("10.00")).join());
+        assertRefused(() -> economy.transfer(account, account, money("10.00"), "self").join());
+
+        assertThat(balanceOf(account)).isEqualByComparingTo("100.00");
+    }
+
+    static void assertRefused(Callable<EconomyResult> transfer) {
+        EconomyResult result;
+        try {
+            result = transfer.call();
+        } catch (IllegalArgumentException refused) {
+            return;
+        } catch (Exception unexpected) {
+            throw new AssertionError("Expected a refusal, got " + unexpected, unexpected);
+        }
+        assertThat(result).isNotInstanceOf(EconomyResult.Success.class);
     }
 }

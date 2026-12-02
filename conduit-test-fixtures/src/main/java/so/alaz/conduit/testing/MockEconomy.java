@@ -234,6 +234,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
+        requireDistinct(from, to);
         if (!currencies.containsKey(currency.id())) {
             return done(new EconomyResult.CurrencyNotSupported(currency));
         }
@@ -289,6 +290,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+        requireDistinct(from, to);
         return idempotent(operationId, TransactionType.TRANSFER_OUT, from, to, amount, () -> transfer(from, to, amount));
     }
 
@@ -516,6 +518,12 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
                 withCurrency("coins", "$", 2);
             }
             return new MockEconomy(this);
+        }
+    }
+
+    private static void requireDistinct(UUID from, UUID to) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
     }
 }

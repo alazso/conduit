@@ -68,6 +68,10 @@ public interface TransactionalEconomy extends Economy {
     @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId);
 
     /**
+     * <p>{@code from} and {@code to} must be different accounts: a transfer from an
+     * account to itself throws {@link IllegalArgumentException} or resolves to a
+     * non-success result, and never changes a balance.
+     *
      * @param from        the source account
      * @param to          the destination account
      * @param amount      the positive magnitude to transfer

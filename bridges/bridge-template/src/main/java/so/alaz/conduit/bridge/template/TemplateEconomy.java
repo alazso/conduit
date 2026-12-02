@@ -142,6 +142,9 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
+        }
         BigDecimal fromBefore = balances.getOrDefault(from, BigDecimal.ZERO);
         if (fromBefore.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(fromBefore, amount, currency));

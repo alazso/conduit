@@ -138,6 +138,10 @@ public final class ConduitCommand extends Command {
             send(sender, "Unknown player: " + (from.isEmpty() ? args[1] : args[2]), NamedTextColor.RED);
             return;
         }
+        if (from.get().equals(to.get())) {
+            send(sender, "Cannot pay an account to itself.", NamedTextColor.RED);
+            return;
+        }
         Optional<BigDecimal> amount = parseAmount(sender, args[3]);
         if (amount.isEmpty()) {
             return;
