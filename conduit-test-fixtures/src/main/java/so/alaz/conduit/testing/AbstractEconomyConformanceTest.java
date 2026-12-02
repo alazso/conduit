@@ -8,10 +8,18 @@ import so.alaz.conduit.api.model.Balance;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,9 +30,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * debits, atomic transfers, result shapes). Synchronous amount validation
  * (null/negative/zero magnitude, scale overflow) is enforced at the Conduit
  * dispatch boundary, not by individual providers, and is covered by the core
- * dispatcher tests — providers may assume amounts are already validated.
+ * dispatcher tests: providers may assume amounts are already validated.
+ *
+ * <p>The concurrency cases call the provider from several threads at once, so a
+ * provider must be safe for concurrent callers to pass.
  */
 public abstract class AbstractEconomyConformanceTest {
+
+    private static final int CONCURRENT_WORKERS = 8;
+    private static final long CONCURRENCY_TIMEOUT_SECONDS = 30;
+    private static final long MODEL_SEED = 20260305L;
+    private static final int MODEL_ACCOUNTS = 6;
+    private static final int MODEL_OPERATIONS = 3000;
 
     private Economy economy;
 
@@ -203,6 +220,136 @@ public abstract class AbstractEconomyConformanceTest {
         assertThat(balanceOf(account)).isEqualByComparingTo("100.00");
     }
 
+    @Test
+    void concurrent_withdrawals_never_overdraw() throws Exception {
+        UUID account = UUID.randomUUID();
+        fund(account, "100.00");
+        BigDecimal ten = money("10.00");
+        int attemptsPerWorker = 7;
+
+        List<Callable<Integer>> workers = new ArrayList<>();
+        for (int w = 0; w < CONCURRENT_WORKERS; w++) {
+            workers.add(() -> {
+                int successes = 0;
+                for (int i = 0; i < attemptsPerWorker; i++) {
+                    if (economy.withdraw(account, ten).join() instanceof EconomyResult.Success) {
+                        successes++;
+                    }
+                }
+                return successes;
+            });
+        }
+
+        int successes = runTogether(workers).stream().mapToInt(Integer::intValue).sum();
+
+        assertThat(successes).isEqualTo(10);
+        assertThat(balanceOf(account)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void concurrent_opposite_transfers_conserve_supply() throws Exception {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        fund(a, "10000.00");
+        fund(b, "10000.00");
+        BigDecimal aToB = money("3.00");
+        BigDecimal bToA = money("2.00");
+        int transfersPerWorker = 200;
+
+        List<Callable<Integer>> workers = new ArrayList<>();
+        for (int w = 0; w < CONCURRENT_WORKERS; w++) {
+            boolean forward = w % 2 == 0;
+            workers.add(() -> {
+                int successes = 0;
+                for (int i = 0; i < transfersPerWorker; i++) {
+                    EconomyResult result = forward
+                            ? economy.transfer(a, b, aToB).join()
+                            : economy.transfer(b, a, bToA).join();
+                    if (result instanceof EconomyResult.Success) {
+                        successes++;
+                    }
+                }
+                return successes;
+            });
+        }
+
+        List<Integer> successes = runTogether(workers);
+
+        assertThat(successes).containsOnly(transfersPerWorker);
+        // 800 transfers of 3.00 one way and 800 of 2.00 the other net 800.00 from a to b.
+        assertThat(balanceOf(a)).isEqualByComparingTo("9200.00");
+        assertThat(balanceOf(b)).isEqualByComparingTo("10800.00");
+    }
+
+    @Test
+    void random_operation_sequence_matches_reference_model() {
+        Random random = new Random(MODEL_SEED);
+        List<UUID> accounts = new ArrayList<>();
+        Map<UUID, BigDecimal> model = new HashMap<>();
+        for (int i = 0; i < MODEL_ACCOUNTS; i++) {
+            UUID account = UUID.randomUUID();
+            fund(account, "0.00");
+            accounts.add(account);
+            model.put(account, BigDecimal.ZERO);
+        }
+
+        for (int step = 0; step < MODEL_OPERATIONS; step++) {
+            int index = random.nextInt(MODEL_ACCOUNTS);
+            UUID account = accounts.get(index);
+            BigDecimal amount = BigDecimal.valueOf(1 + random.nextInt(50));
+            BigDecimal held = model.get(account);
+            String operation;
+
+            switch (random.nextInt(5)) {
+                case 0 -> {
+                    operation = "deposit " + amount + " onto " + held;
+                    EconomyResult result = economy.deposit(account, amount).join();
+                    assertThat(result).as("step %d: %s", step, operation).isInstanceOf(EconomyResult.Success.class);
+                    model.put(account, held.add(amount));
+                }
+                case 1 -> {
+                    operation = "withdraw " + amount + " from " + held;
+                    EconomyResult result = economy.withdraw(account, amount).join();
+                    if (held.compareTo(amount) >= 0) {
+                        assertThat(result).as("step %d: %s", step, operation).isInstanceOf(EconomyResult.Success.class);
+                        model.put(account, held.subtract(amount));
+                    } else {
+                        assertThat(result).as("step %d: %s", step, operation)
+                                .isInstanceOf(EconomyResult.InsufficientFunds.class);
+                    }
+                }
+                case 2 -> {
+                    UUID other = accounts.get((index + 1 + random.nextInt(MODEL_ACCOUNTS - 1)) % MODEL_ACCOUNTS);
+                    operation = "transfer " + amount + " from " + held;
+                    EconomyResult result = economy.transfer(account, other, amount).join();
+                    if (held.compareTo(amount) >= 0) {
+                        assertThat(result).as("step %d: %s", step, operation).isInstanceOf(EconomyResult.Success.class);
+                        model.put(account, held.subtract(amount));
+                        model.put(other, model.get(other).add(amount));
+                    } else {
+                        assertThat(result).as("step %d: %s", step, operation)
+                                .isInstanceOf(EconomyResult.InsufficientFunds.class);
+                    }
+                }
+                case 3 -> {
+                    BigDecimal absolute = BigDecimal.valueOf(random.nextInt(500));
+                    operation = "set " + absolute;
+                    EconomyResult result = economy.set(account, absolute).join();
+                    assertThat(result).as("step %d: %s", step, operation).isInstanceOf(EconomyResult.Success.class);
+                    model.put(account, absolute);
+                }
+                default -> {
+                    operation = "self-transfer " + amount + " on " + held;
+                    assertRefused(() -> economy.transfer(account, account, amount).join());
+                }
+            }
+
+            for (UUID each : accounts) {
+                assertThat(balanceOf(each)).as("step %d: %s", step, operation).isEqualByComparingTo(model.get(each));
+            }
+        }
+    }
+
     static void assertRefused(Callable<EconomyResult> transfer) {
         EconomyResult result;
         try {
@@ -213,5 +360,30 @@ public abstract class AbstractEconomyConformanceTest {
             throw new AssertionError("Expected a refusal, got " + unexpected, unexpected);
         }
         assertThat(result).isNotInstanceOf(EconomyResult.Success.class);
+    }
+
+    private static <T> List<T> runTogether(List<Callable<T>> tasks) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        CountDownLatch ready = new CountDownLatch(tasks.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<T>> futures = new ArrayList<>();
+            for (Callable<T> task : tasks) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return task.call();
+                }));
+            }
+            assertThat(ready.await(CONCURRENCY_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<T> results = new ArrayList<>();
+            for (Future<T> future : futures) {
+                results.add(future.get(CONCURRENCY_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

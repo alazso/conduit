@@ -29,6 +29,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * extension interfaces ({@code BankingEconomy}, {@code TransactionalEconomy},
  * {@code MultiCurrencyEconomy}) you can faithfully support, and validate against
  * the shared conformance suites in {@code conduit-test-fixtures}.
+ *
+ * <p>Safe for concurrent callers: every operation that reads and then writes a
+ * balance runs under one monitor.
  */
 public final class TemplateEconomy implements Economy {
 
@@ -56,13 +59,13 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
         balances.putIfAbsent(uuid, BigDecimal.ZERO);
         return done(success(uuid, balances.get(uuid), null));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
         BigDecimal last = balances.remove(uuid);
         if (last == null) {
             return done(new EconomyResult.AccountNotFound(uuid));
@@ -106,7 +109,7 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
         BigDecimal after = before.add(amount);
         balances.put(uuid, after);
@@ -119,7 +122,7 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
         if (before.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(before, amount, currency));
@@ -141,7 +144,7 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
         if (from.equals(to)) {
             throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
