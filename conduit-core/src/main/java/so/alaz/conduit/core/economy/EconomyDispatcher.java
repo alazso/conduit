@@ -160,12 +160,12 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        return delegate.createAccount(uuid).thenApply(result -> {
-            if (result.isSuccess()) {
+        return delegate.hasAccount(uuid).thenCompose(existed -> delegate.createAccount(uuid).thenApply(result -> {
+            if (result.isSuccess() && !existed) {
                 events.publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
             return result;
-        });
+        }));
     }
 
     @Override

@@ -1,11 +1,11 @@
 package so.alaz.conduit.bridge.essentialsx;
 
 /**
- * Wraps a checked failure from the EssentialsX economy API so it surfaces
- * loudly through the bridge's {@code CompletableFuture} rather than being
- * silently swallowed.
+ * A failure from the EssentialsX economy API, carried unchecked through the
+ * bridge. A failed read completes the bridge's {@code CompletableFuture}
+ * exceptionally; a failed write is mapped to a result.
  */
-public final class EssentialsBackendException extends RuntimeException {
+public class EssentialsBackendException extends RuntimeException {
 
     public EssentialsBackendException(String message, Throwable cause) {
         super(message, cause);

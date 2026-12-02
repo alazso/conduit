@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Money-integrity tests for the PlayerPoints bridge: transfer atomicity when the
@@ -35,22 +36,34 @@ class PlayerPointsEconomyIntegrityTest {
                 throw new PlayerPointsBackendException("simulated transfer failure", null);
             }
         };
-        backend.ensureAccount(from);
         backend.set(from, 100);
-        backend.ensureAccount(to);
 
         Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
         EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
 
         assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
-        // pay is atomic, so a failure leaves the source untouched — no points destroyed.
         assertThat(backend.look(from)).isEqualTo(100);
         assertThat(backend.look(to)).isZero();
     }
 
     @Test
-    void mutation_on_unknown_account_resolves_to_AccountNotFound() {
+    void transfer_to_the_same_account_is_refused_and_changes_nothing() {
+        UUID account = UUID.randomUUID();
         FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        backend.set(account, 100);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+
+        assertThatThrownBy(() -> economy.transfer(account, account, TEN))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> economy.transfer(account, account, TEN, "self"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(backend.look(account)).isEqualTo(100);
+    }
+
+    @Test
+    void mutation_on_unknown_account_resolves_to_AccountNotFound() {
+        FakePlayerPointsBackend backend = FakePlayerPointsBackend.withAccountLifecycle();
         Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
 
         EconomyResult deposit = economy.deposit(UUID.randomUUID(), TEN).join();
@@ -64,7 +77,6 @@ class PlayerPointsEconomyIntegrityTest {
     void concurrent_withdrawals_never_overdraw() throws Exception {
         UUID account = UUID.randomUUID();
         FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
-        backend.ensureAccount(account);
         backend.set(account, 100); // exactly 10 withdrawals of 10
 
         ExecutorService pool = Executors.newFixedThreadPool(8);

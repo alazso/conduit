@@ -13,9 +13,18 @@ import java.util.UUID;
  * account from a real zero. This bridge therefore treats every account as existing
  * ({@link #hasAccount(UUID)} returns {@code true}), which matches PlayerPoints'
  * own behaviour: mutations succeed for any UUID and never resolve to
- * {@link so.alaz.conduit.api.result.EconomyResult.AccountNotFound}. {@code create}
- * is a no-op (rows materialise on first mutation) and {@code delete} resets the
- * balance to zero.
+ * {@link so.alaz.conduit.api.result.EconomyResult.AccountNotFound}.
+ *
+ * <p>PlayerPoints exposes no call to create, delete or name an account, so
+ * {@link #createAccount(UUID)}, {@link #deleteAccount(UUID)} and
+ * {@link #renameAccount(UUID, String)} always answer {@code false} and change
+ * nothing. {@code PlayerPointsAPI.reset} sets the balance to zero, which is not
+ * a deletion, and is never called.
+ *
+ * <p><b>Read-failure caveat.</b> PlayerPoints 3.3.3 logs a failed database read
+ * and answers {@code 0} from {@code PlayerPointsAPI.look}, so {@link #look(UUID)}
+ * returns {@code 0} for such a read and the caller cannot tell it from a real
+ * zero balance.
  */
 public final class PlayerPointsBackendImpl implements PlayerPointsBackend {
 
@@ -34,13 +43,18 @@ public final class PlayerPointsBackendImpl implements PlayerPointsBackend {
     }
 
     @Override
-    public void ensureAccount(@NotNull UUID uuid) {
-        // No-op: PlayerPoints accounts exist implicitly and materialise on first mutation.
+    public boolean createAccount(@NotNull UUID uuid) {
+        return false;
     }
 
     @Override
-    public boolean removeAccount(@NotNull UUID uuid) {
-        return api.reset(uuid);
+    public boolean deleteAccount(@NotNull UUID uuid) {
+        return false;
+    }
+
+    @Override
+    public boolean renameAccount(@NotNull UUID uuid, @NotNull String newName) {
+        return false;
     }
 
     @Override

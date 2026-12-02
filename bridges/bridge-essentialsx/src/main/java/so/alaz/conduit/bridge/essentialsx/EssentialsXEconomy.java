@@ -37,6 +37,18 @@ import java.util.function.Supplier;
  * honoured for offline players that already have an EssentialsX account;
  * operations targeting a never-seen UUID resolve to
  * {@link EconomyResult.AccountNotFound} rather than throwing.
+ *
+ * <p>A write the host refuses resolves to a result and leaves the balance
+ * unchanged: a withdrawal refused for the host minimum balance is
+ * {@link EconomyResult.InsufficientFunds}, every other refused write is
+ * {@link EconomyResult.ProviderError} with the host limit in its message. A
+ * failed balance read completes the future exceptionally.
+ *
+ * <p>Account lifecycle calls report what the host did. With EssentialsX, which
+ * creates accounts on first join and cannot delete or name them,
+ * {@link #createAccount(UUID)} succeeds only for an account that already exists
+ * and {@link #deleteAccount(UUID)} and {@link #renameAccount(UUID, String)}
+ * resolve to {@link EconomyResult.ProviderError} for an existing account.
  */
 public final class EssentialsXEconomy implements Economy {
 
@@ -83,28 +95,44 @@ public final class EssentialsXEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        return async(() -> {
-            backend.ensureAccount(uuid);
+        return async(() -> locks.withLock(uuid, () -> {
+            if (!backend.hasAccount(uuid) && !backend.createAccount(uuid)) {
+                return new EconomyResult.ProviderError(
+                        "EssentialsX creates an account when the player first joins; no account exists for "
+                                + uuid + " and the bridge cannot create one", null);
+            }
             return success(uuid, backend.balance(uuid), null);
-        });
+        }));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        return async(() -> {
+        return async(() -> locks.withLock(uuid, () -> {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
             BigDecimal last = backend.balance(uuid);
-            backend.removeAccount(uuid);
+            if (!backend.deleteAccount(uuid)) {
+                return new EconomyResult.ProviderError(
+                        "EssentialsX cannot delete an account; the account of " + uuid + " is unchanged", null);
+            }
             return success(uuid, last, null);
-        });
+        }));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        // EssentialsX stores no display name for an economy account; treat as a no-op success.
-        return async(() -> success(uuid, backend.balance(uuid), null));
+        return async(() -> locks.withLock(uuid, () -> {
+            if (!backend.hasAccount(uuid)) {
+                return new EconomyResult.AccountNotFound(uuid);
+            }
+            if (!backend.renameAccount(uuid, newName)) {
+                return new EconomyResult.ProviderError(
+                        "EssentialsX keeps no name for an economy account; the account of " + uuid
+                                + " is unchanged", null);
+            }
+            return success(uuid, backend.balance(uuid), null);
+        }));
     }
 
     @Override
@@ -129,7 +157,15 @@ public final class EssentialsXEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<Boolean> canDeposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return CompletableFuture.completedFuture(true);
+        return async(() -> {
+            if (!backend.hasAccount(uuid)) {
+                return false;
+            }
+            BigDecimal after = backend.balance(uuid).add(amount);
+            // EssentialsX refuses a negative balance below min-money or without the
+            // essentials.eco.loan permission, and min-money is never above zero.
+            return after.signum() >= 0 && after.compareTo(backend.maxBalance()) <= 0;
+        });
     }
 
     @Override
@@ -154,7 +190,11 @@ public final class EssentialsXEconomy implements Economy {
             }
             BigDecimal before = backend.balance(uuid);
             BigDecimal after = before.add(amount);
-            backend.setBalance(uuid, after);
+            try {
+                backend.setBalance(uuid, after);
+            } catch (RuntimeException failure) {
+                return refused("deposit to " + uuid, failure);
+            }
             return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
         }));
     }
@@ -179,7 +219,13 @@ public final class EssentialsXEconomy implements Economy {
                 return new EconomyResult.InsufficientFunds(before, amount, currency);
             }
             BigDecimal after = before.subtract(amount);
-            backend.setBalance(uuid, after);
+            try {
+                backend.setBalance(uuid, after);
+            } catch (EssentialsMinMoneyException belowMinimum) {
+                return new EconomyResult.InsufficientFunds(before, amount, currency);
+            } catch (RuntimeException failure) {
+                return refused("withdrawal from " + uuid, failure);
+            }
             return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
         }));
     }
@@ -190,7 +236,11 @@ public final class EssentialsXEconomy implements Economy {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
-            backend.setBalance(uuid, amount);
+            try {
+                backend.setBalance(uuid, amount);
+            } catch (RuntimeException failure) {
+                return refused("balance set for " + uuid, failure);
+            }
             return success(uuid, amount, null);
         }));
     }
@@ -221,27 +271,50 @@ public final class EssentialsXEconomy implements Economy {
                 return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
             }
             BigDecimal toBefore = backend.balance(to);
-            BigDecimal fromAfter = fromBefore.subtract(amount);
-            backend.setBalance(from, fromAfter);
+            BigDecimal toAfter = toBefore.add(amount);
+            BigDecimal max;
             try {
-                backend.setBalance(to, toBefore.add(amount));
+                max = backend.maxBalance();
+            } catch (RuntimeException failure) {
+                return refused("transfer credit to " + to, failure);
+            }
+            if (toAfter.compareTo(max) > 0) {
+                return refused("transfer credit to " + to, new EssentialsMaxMoneyException(
+                        "max-money limit of " + max.toPlainString() + " refuses a balance of "
+                                + toAfter.toPlainString() + " for " + to + "; no balance was changed", null));
+            }
+            BigDecimal fromAfter = fromBefore.subtract(amount);
+            try {
+                backend.setBalance(from, fromAfter);
+            } catch (EssentialsMinMoneyException belowMinimum) {
+                return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
+            } catch (RuntimeException failure) {
+                return refused("transfer debit from " + from, failure);
+            }
+            try {
+                backend.setBalance(to, toAfter);
             } catch (RuntimeException creditFailure) {
-                // The debit already committed; roll it back so a failed credit
-                // cannot destroy money.
+                // The debit is already written at this point.
                 try {
                     backend.setBalance(from, fromBefore);
                 } catch (RuntimeException rollbackFailure) {
                     creditFailure.addSuppressed(rollbackFailure);
                     return new EconomyResult.ProviderError(
                             "Transfer credit to " + to + " failed and rolling back the debit from " + from
-                                    + " also failed; " + from + " may be short by " + amount, creditFailure);
+                                    + " also failed; " + from + " may be short by " + amount
+                                    + ": " + creditFailure.getMessage(), creditFailure);
                 }
                 return new EconomyResult.ProviderError(
-                        "Transfer credit to " + to + " failed; the debit from " + from + " was rolled back",
-                        creditFailure);
+                        "Transfer credit to " + to + " failed; the debit from " + from + " was rolled back: "
+                                + creditFailure.getMessage(), creditFailure);
             }
             return success(from, fromAfter, txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason));
         }));
+    }
+
+    private static EconomyResult refused(String operation, RuntimeException failure) {
+        return new EconomyResult.ProviderError(
+                "EssentialsX refused the " + operation + ": " + failure.getMessage(), failure);
     }
 
     private <T> CompletableFuture<T> async(Supplier<T> work) {
