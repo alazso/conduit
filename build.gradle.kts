@@ -80,6 +80,31 @@ subprojects {
             into("META-INF")
         }
     }
+
+    plugins.withId("maven-publish") {
+        extensions.configure<PublishingExtension> {
+            repositories {
+                // Reposilite at repo.alaz.so. Reads are anonymous; deploys take a
+                // token from gradle properties (local) or env vars (CI).
+                maven {
+                    name = "alazso"
+                    url = uri(
+                        if (version.toString().endsWith("SNAPSHOT")) {
+                            "https://repo.alaz.so/snapshots"
+                        } else {
+                            "https://repo.alaz.so/releases"
+                        }
+                    )
+                    credentials {
+                        username = providers.gradleProperty("alazsoUser")
+                            .orElse(providers.environmentVariable("ALAZSO_REPO_USER")).orNull
+                        password = providers.gradleProperty("alazsoToken")
+                            .orElse(providers.environmentVariable("ALAZSO_REPO_TOKEN")).orNull
+                    }
+                }
+            }
+        }
+    }
 }
 
 val verifyReadmeVersion by tasks.registering {

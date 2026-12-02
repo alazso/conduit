@@ -83,6 +83,20 @@ Conduit.getRegistry().getProvider(BankingEconomy.class)
     .ifPresent(bank -> bank.getBankBalance("spawn_bank").thenAccept(...));
 ```
 
+## Installing
+
+Each [release](https://github.com/alazso/Conduit/releases) carries these plugin jars. `<version>` is the release version.
+
+| File | What it is | Needs |
+| --- | --- | --- |
+| `conduit-<version>.jar` | The Conduit plugin. The API is bundled inside it. | Paper 26.1 or newer |
+| `conduit-bridge-essentialsx-<version>.jar` | Makes EssentialsX the Conduit economy provider. | Conduit and EssentialsX |
+| `conduit-bridge-playerpoints-<version>.jar` | Makes PlayerPoints the Conduit economy provider. | Conduit and PlayerPoints |
+
+Conduit and the PlayerPoints bridge declare `folia-supported: true`, the EssentialsX bridge declares `false`. None of them has been run on a Folia server.
+
+Put `conduit-<version>.jar` in `plugins/`, then add the bridge for the economy plugin you run. Conduit with no provider installed is valid but inert. [`bridges/README.md`](bridges/README.md) lists what each bridge reports, its limits and its Folia status.
+
 ## Modules
 
 | Module | Description |
@@ -90,6 +104,7 @@ Conduit.getRegistry().getProvider(BankingEconomy.class)
 | `conduit-api` | The public API: interfaces, records, results. No implementation, no shaded dependencies. |
 | `conduit-core` | The runtime plugin: provider registry, dispatch, events, commands, metrics. |
 | `bridges/bridge-essentialsx` | Native EssentialsX Economy bridge. |
+| `bridges/bridge-playerpoints` | Native PlayerPoints bridge. |
 | `bridges/bridge-template` | A starting point for writing your own economy bridge. |
 | `conduit-test-fixtures` | Conformance tests every provider implementation should pass. |
 | `examples/` | Reference plugins: a shop, points, per-action fees, and multi-economy. |

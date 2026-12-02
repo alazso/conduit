@@ -6,7 +6,7 @@ val paperApiVersion: String by rootProject.extra
 val junitVersion: String by rootProject.extra
 val assertjVersion: String by rootProject.extra
 
-description = "Conduit test fixtures — MockEconomy and reusable conformance suites."
+description = "Conduit test fixtures: MockEconomy and reusable conformance suites."
 
 dependencies {
     api(project(":conduit-api"))
