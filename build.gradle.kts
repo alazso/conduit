@@ -82,6 +82,34 @@ subprojects {
     }
 }
 
+val verifyReadmeVersion by tasks.registering {
+    description = "Fails when a so.alaz.conduit coordinate in README.md does not carry the project version."
+    group = "verification"
+    val readme = layout.projectDirectory.file("README.md")
+    val expected = project.version.toString()
+    inputs.file(readme)
+    inputs.property("version", expected)
+    doLast {
+        val pinned = Regex("""so\.alaz\.conduit:[a-z-]+:([^"'\s)]+)""")
+            .findAll(readme.asFile.readText())
+            .map { it.value to it.groupValues[1] }
+            .toList()
+        if (pinned.isEmpty()) {
+            throw GradleException("README.md names no so.alaz.conduit dependency coordinate")
+        }
+        val stale = pinned.filter { it.second != expected }.map { it.first }
+        if (stale.isNotEmpty()) {
+            throw GradleException(
+                "README.md pins $stale but gradle.properties has version $expected"
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyReadmeVersion)
+}
+
 // Runtime-only classes need a live Paper/Folia server and are excluded from the
 // coverage gate; the unit-testable runtime core is held to a high bar.
 val coverageExclusions = listOf(

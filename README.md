@@ -39,7 +39,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("so.alaz.conduit:conduit-api:0.2.3")
+    compileOnly("so.alaz.conduit:conduit-api:0.3.4")
 }
 ```
 
