@@ -28,7 +28,10 @@ import java.util.function.Supplier;
  * <p>PlayerPoints is a single, whole-number ("points") currency with no decimal
  * places, bank, history, or idempotency API, so this bridge implements only the
  * base economy contract and does not declare
- * {@link Capability#ECONOMY_FRACTIONAL_BALANCES}. Conduit's dispatch layer rejects
+ * {@link Capability#ECONOMY_FRACTIONAL_BALANCES}. It does not declare
+ * {@link Capability#ECONOMY_PREFLIGHT} either: any plugin can cancel a
+ * PlayerPoints change event, so no check can tell ahead of time whether a
+ * deposit will be accepted. Conduit's dispatch layer rejects
  * any amount whose scale exceeds the currency's zero decimal places before it
  * reaches the bridge, so every amount here is a whole number.
  *
@@ -44,6 +47,16 @@ import java.util.function.Supplier;
  * account exists implicitly (see {@link PlayerPointsBackendImpl}), so operations
  * against a never-seen UUID succeed rather than resolving to
  * {@link EconomyResult.AccountNotFound}.
+ *
+ * <p>A change PlayerPoints refuses or fails resolves to
+ * {@link EconomyResult.ProviderError}; an exception thrown by a backend balance read
+ * completes the future exceptionally. The live PlayerPoints API reports a failed
+ * database read as {@code 0} instead of throwing (see
+ * {@link PlayerPointsBackendImpl}). Account lifecycle calls report what the host did. With
+ * PlayerPoints, which cannot create, delete or name an account,
+ * {@link #createAccount(UUID)} succeeds because every account already exists,
+ * and {@link #deleteAccount(UUID)} and {@link #renameAccount(UUID, String)}
+ * resolve to {@link EconomyResult.ProviderError} and leave the balance unchanged.
  */
 public final class PlayerPointsEconomy implements Economy {
 
@@ -78,7 +91,7 @@ public final class PlayerPointsEconomy implements Economy {
 
     @Override
     public @NotNull Set<Capability> capabilities() {
-        return EnumSet.of(Capability.ECONOMY_OFFLINE_PLAYERS, Capability.ECONOMY_PREFLIGHT);
+        return EnumSet.of(Capability.ECONOMY_OFFLINE_PLAYERS);
     }
 
     @Override
@@ -88,28 +101,42 @@ public final class PlayerPointsEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        return async(() -> {
-            backend.ensureAccount(uuid);
+        return async(() -> locks.withLock(uuid, () -> {
+            if (!backend.hasAccount(uuid) && !backend.createAccount(uuid)) {
+                return new EconomyResult.ProviderError(
+                        "PlayerPoints cannot create an account; no account exists for " + uuid, null);
+            }
             return success(uuid, balanceOf(uuid), null);
-        });
+        }));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        return async(() -> {
+        return async(() -> locks.withLock(uuid, () -> {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
             BigDecimal last = balanceOf(uuid);
-            backend.removeAccount(uuid);
+            if (!backend.deleteAccount(uuid)) {
+                return new EconomyResult.ProviderError(
+                        "PlayerPoints cannot delete an account; the balance of " + uuid + " is unchanged", null);
+            }
             return success(uuid, last, null);
-        });
+        }));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        // PlayerPoints stores no display name for an account; treat as a no-op success.
-        return async(() -> success(uuid, balanceOf(uuid), null));
+        return async(() -> locks.withLock(uuid, () -> {
+            if (!backend.hasAccount(uuid)) {
+                return new EconomyResult.AccountNotFound(uuid);
+            }
+            if (!backend.renameAccount(uuid, newName)) {
+                return new EconomyResult.ProviderError(
+                        "PlayerPoints keeps no name for an account; the account of " + uuid + " is unchanged", null);
+            }
+            return success(uuid, balanceOf(uuid), null);
+        }));
     }
 
     @Override
@@ -162,8 +189,12 @@ public final class PlayerPointsEconomy implements Economy {
                 return overflow(amount);
             }
             BigDecimal before = balanceOf(uuid);
-            if (!backend.give(uuid, points)) {
-                return new EconomyResult.ProviderError("PlayerPoints rejected the deposit for " + uuid, null);
+            try {
+                if (!backend.give(uuid, points)) {
+                    return new EconomyResult.ProviderError("PlayerPoints rejected the deposit for " + uuid, null);
+                }
+            } catch (RuntimeException failure) {
+                return new EconomyResult.ProviderError("PlayerPoints deposit for " + uuid + " failed", failure);
             }
             BigDecimal after = balanceOf(uuid);
             return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
@@ -193,8 +224,12 @@ public final class PlayerPointsEconomy implements Economy {
             if (before.compareTo(amount) < 0) {
                 return new EconomyResult.InsufficientFunds(before, amount, currency);
             }
-            if (!backend.take(uuid, points)) {
-                return new EconomyResult.ProviderError("PlayerPoints rejected the withdrawal for " + uuid, null);
+            try {
+                if (!backend.take(uuid, points)) {
+                    return new EconomyResult.ProviderError("PlayerPoints rejected the withdrawal for " + uuid, null);
+                }
+            } catch (RuntimeException failure) {
+                return new EconomyResult.ProviderError("PlayerPoints withdrawal for " + uuid + " failed", failure);
             }
             BigDecimal after = balanceOf(uuid);
             return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
@@ -211,8 +246,12 @@ public final class PlayerPointsEconomy implements Economy {
             if (points < 0) {
                 return overflow(amount);
             }
-            if (!backend.set(uuid, points)) {
-                return new EconomyResult.ProviderError("PlayerPoints rejected the balance set for " + uuid, null);
+            try {
+                if (!backend.set(uuid, points)) {
+                    return new EconomyResult.ProviderError("PlayerPoints rejected the balance set for " + uuid, null);
+                }
+            } catch (RuntimeException failure) {
+                return new EconomyResult.ProviderError("PlayerPoints balance set for " + uuid + " failed", failure);
             }
             return success(uuid, amount, null);
         }));
@@ -229,6 +268,9 @@ public final class PlayerPointsEconomy implements Economy {
     }
 
     private CompletableFuture<EconomyResult> transferInternal(UUID from, UUID to, BigDecimal amount, @Nullable String reason) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
+        }
         return async(() -> locks.withLocks(from, to, () -> {
             if (!backend.hasAccount(from)) {
                 return new EconomyResult.AccountNotFound(from);

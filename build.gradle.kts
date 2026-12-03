@@ -80,6 +80,59 @@ subprojects {
             into("META-INF")
         }
     }
+
+    plugins.withId("maven-publish") {
+        extensions.configure<PublishingExtension> {
+            repositories {
+                // Reposilite at repo.alaz.so. Reads are anonymous; deploys take a
+                // token from gradle properties (local) or env vars (CI).
+                maven {
+                    name = "alazso"
+                    url = uri(
+                        if (version.toString().endsWith("SNAPSHOT")) {
+                            "https://repo.alaz.so/snapshots"
+                        } else {
+                            "https://repo.alaz.so/releases"
+                        }
+                    )
+                    credentials {
+                        username = providers.gradleProperty("alazsoUser")
+                            .orElse(providers.environmentVariable("ALAZSO_REPO_USER")).orNull
+                        password = providers.gradleProperty("alazsoToken")
+                            .orElse(providers.environmentVariable("ALAZSO_REPO_TOKEN")).orNull
+                    }
+                }
+            }
+        }
+    }
+}
+
+val verifyReadmeVersion by tasks.registering {
+    description = "Fails when a so.alaz.conduit coordinate in README.md does not carry the project version."
+    group = "verification"
+    val readme = layout.projectDirectory.file("README.md")
+    val expected = project.version.toString()
+    inputs.file(readme)
+    inputs.property("version", expected)
+    doLast {
+        val pinned = Regex("""so\.alaz\.conduit:[a-z-]+:([^"'\s)]+)""")
+            .findAll(readme.asFile.readText())
+            .map { it.value to it.groupValues[1] }
+            .toList()
+        if (pinned.isEmpty()) {
+            throw GradleException("README.md names no so.alaz.conduit dependency coordinate")
+        }
+        val stale = pinned.filter { it.second != expected }.map { it.first }
+        if (stale.isNotEmpty()) {
+            throw GradleException(
+                "README.md pins $stale but gradle.properties has version $expected"
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyReadmeVersion)
 }
 
 // Runtime-only classes need a live Paper/Folia server and are excluded from the

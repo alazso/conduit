@@ -6,7 +6,7 @@ val paperApiVersion: String by rootProject.extra
 val junitVersion: String by rootProject.extra
 val assertjVersion: String by rootProject.extra
 
-description = "Conduit public API — economy interfaces, records, results (zero implementation)."
+description = "Conduit public API: economy interfaces, records, results (zero implementation)."
 
 dependencies {
     // Paper API is provided by the running server; the API shades nothing.
@@ -32,26 +32,6 @@ publishing {
                         url.set("https://opensource.org/licenses/MIT")
                     }
                 }
-            }
-        }
-    }
-    repositories {
-        // Self-hosted Reposilite at repo.alaz.so. Reads are anonymous; deploys use
-        // a token supplied via gradle properties (local) or env vars (CI).
-        maven {
-            name = "alazso"
-            url = uri(
-                if (version.toString().endsWith("SNAPSHOT")) {
-                    "https://repo.alaz.so/snapshots"
-                } else {
-                    "https://repo.alaz.so/releases"
-                }
-            )
-            credentials {
-                username = providers.gradleProperty("alazsoUser")
-                    .orElse(providers.environmentVariable("ALAZSO_REPO_USER")).orNull
-                password = providers.gradleProperty("alazsoToken")
-                    .orElse(providers.environmentVariable("ALAZSO_REPO_TOKEN")).orNull
             }
         }
     }

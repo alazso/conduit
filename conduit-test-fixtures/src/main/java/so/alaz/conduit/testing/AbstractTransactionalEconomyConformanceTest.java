@@ -145,4 +145,18 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         assertThat(economy.getBalance(from).join().amount()).isEqualByComparingTo("40.00");
         assertThat(economy.getBalance(to).join().amount()).isEqualByComparingTo("60.00");
     }
+
+    @Test
+    void transferIdempotent_to_the_same_account_is_refused_on_first_call_and_on_replay() {
+        UUID account = UUID.randomUUID();
+        fund(account, "100.00");
+        UUID op = UUID.randomUUID();
+
+        AbstractEconomyConformanceTest.assertRefused(
+                () -> economy.transferIdempotent(account, account, money("30.00"), op).join());
+        AbstractEconomyConformanceTest.assertRefused(
+                () -> economy.transferIdempotent(account, account, money("30.00"), op).join());
+
+        assertThat(economy.getBalance(account).join().amount()).isEqualByComparingTo("100.00");
+    }
 }

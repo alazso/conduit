@@ -40,7 +40,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>All operations complete synchronously (the returned futures are already
  * complete); tests {@code join()} them explicitly. Monetary values are
- * {@link BigDecimal} throughout — no {@code double} anywhere.
+ * {@link BigDecimal} throughout, with no {@code double} anywhere.
+ *
+ * <p>Safe for concurrent callers: every operation that reads or writes balance,
+ * ledger, idempotency or bank state runs under one monitor, so each operation is
+ * atomic with respect to all others.
  */
 public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, TransactionalEconomy {
 
@@ -91,18 +95,18 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) {
         return done(balances.containsKey(uuid));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
         balances.computeIfAbsent(uuid, k -> defaultAccount());
         return done(success(uuid, defaultCurrency, balanceOf(uuid, defaultCurrency), null));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
         if (!balances.containsKey(uuid)) {
             return done(new EconomyResult.AccountNotFound(uuid));
         }
@@ -113,14 +117,14 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
         ensure(uuid);
         names.put(uuid, newName);
         return done(success(uuid, defaultCurrency, balanceOf(uuid, defaultCurrency), null));
     }
 
     @Override
-    public @NotNull CompletableFuture<Set<UUID>> accountsWithOwnerOf(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Set<UUID>> accountsWithOwnerOf(@NotNull UUID uuid) {
         return done(balances.containsKey(uuid) ? Set.of(uuid) : Set.of());
     }
 
@@ -130,7 +134,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Set<UUID>> accountsWithAccessTo(@NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Set<UUID>> accountsWithAccessTo(@NotNull UUID uuid) {
         return done(balances.containsKey(uuid) ? Set.of(uuid) : Set.of());
     }
 
@@ -145,7 +149,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Boolean> canWithdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<Boolean> canWithdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         return done(balanceOf(uuid, defaultCurrency).compareTo(amount) >= 0);
     }
 
@@ -170,7 +174,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         ensure(uuid);
         balances.get(uuid).put(defaultCurrency.id(), amount);
         return done(success(uuid, defaultCurrency, amount, null));
@@ -199,12 +203,12 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid, @NotNull Currency currency) {
+    public synchronized @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid, @NotNull Currency currency) {
         return done(new Balance(uuid, currency, balanceOf(uuid, currency)));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
         if (!currencies.containsKey(currency.id())) {
             return done(new EconomyResult.CurrencyNotSupported(currency));
         }
@@ -217,7 +221,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
         if (!currencies.containsKey(currency.id())) {
             return done(new EconomyResult.CurrencyNotSupported(currency));
         }
@@ -233,7 +237,8 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
+        requireDistinct(from, to);
         if (!currencies.containsKey(currency.id())) {
             return done(new EconomyResult.CurrencyNotSupported(currency));
         }
@@ -262,7 +267,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
+    public synchronized @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
         List<Transaction> all = new ArrayList<>(history.getOrDefault(uuid, List.of()));
         all.sort(Comparator.comparing(Transaction::timestamp).reversed());
         List<Transaction> filtered = new ArrayList<>();
@@ -278,24 +283,25 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         return idempotent(operationId, TransactionType.DEPOSIT, uuid, null, amount, () -> deposit(uuid, amount));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         return idempotent(operationId, TransactionType.WITHDRAWAL, uuid, null, amount, () -> withdraw(uuid, amount));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+        requireDistinct(from, to);
         return idempotent(operationId, TransactionType.TRANSFER_OUT, from, to, amount, () -> transfer(from, to, amount));
     }
 
     // --- Banking ---
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> createBank(@NotNull String name, @NotNull UUID owner) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> createBank(@NotNull String name, @NotNull UUID owner) {
         if (banks.containsKey(name)) {
             return done(new EconomyResult.ProviderError("Bank already exists: " + name, null));
         }
@@ -306,7 +312,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deleteBank(@NotNull String name) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> deleteBank(@NotNull String name) {
         Bank removed = banks.remove(name);
         if (removed == null) {
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
@@ -315,18 +321,18 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<List<String>> getBanks() {
+    public synchronized @NotNull CompletableFuture<List<String>> getBanks() {
         return done(List.copyOf(banks.keySet()));
     }
 
     @Override
-    public @NotNull CompletableFuture<Balance> getBankBalance(@NotNull String name) {
+    public synchronized @NotNull CompletableFuture<Balance> getBankBalance(@NotNull String name) {
         Bank bank = banks.get(name);
         return done(new Balance(bank == null ? NIL : bank.owner, defaultCurrency, bank == null ? BigDecimal.ZERO : bank.balance));
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
         Bank bank = banks.get(name);
         if (bank == null) {
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
@@ -336,7 +342,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
         Bank bank = banks.get(name);
         if (bank == null) {
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
@@ -349,25 +355,25 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Boolean> isBankOwner(@NotNull String name, @NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Boolean> isBankOwner(@NotNull String name, @NotNull UUID uuid) {
         Bank bank = banks.get(name);
         return done(bank != null && bank.owner.equals(uuid));
     }
 
     @Override
-    public @NotNull CompletableFuture<Boolean> isBankMember(@NotNull String name, @NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Boolean> isBankMember(@NotNull String name, @NotNull UUID uuid) {
         Bank bank = banks.get(name);
         return done(bank != null && bank.members.containsKey(uuid));
     }
 
     @Override
-    public @NotNull CompletableFuture<Set<UUID>> getBankMembers(@NotNull String name) {
+    public synchronized @NotNull CompletableFuture<Set<UUID>> getBankMembers(@NotNull String name) {
         Bank bank = banks.get(name);
         return done(bank == null ? Set.of() : Set.copyOf(bank.members.keySet()));
     }
 
     @Override
-    public @NotNull CompletableFuture<Boolean> playerHasBankPermission(@NotNull String name, @NotNull UUID uuid, @NotNull AccountPermission permission) {
+    public synchronized @NotNull CompletableFuture<Boolean> playerHasBankPermission(@NotNull String name, @NotNull UUID uuid, @NotNull AccountPermission permission) {
         Bank bank = banks.get(name);
         if (bank == null) {
             return done(false);
@@ -380,7 +386,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<OperationResult> setBankMemberPermission(@NotNull String name, @NotNull UUID member, @NotNull AccountPermission permission, boolean granted) {
+    public synchronized @NotNull CompletableFuture<OperationResult> setBankMemberPermission(@NotNull String name, @NotNull UUID member, @NotNull AccountPermission permission, boolean granted) {
         Bank bank = banks.get(name);
         if (bank == null) {
             return done(OperationResult.failure("No such bank: " + name));
@@ -397,7 +403,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     @Override
-    public @NotNull CompletableFuture<Set<AccountPermission>> getBankMemberPermissions(@NotNull String name, @NotNull UUID uuid) {
+    public synchronized @NotNull CompletableFuture<Set<AccountPermission>> getBankMemberPermissions(@NotNull String name, @NotNull UUID uuid) {
         Bank bank = banks.get(name);
         if (bank == null || !bank.members.containsKey(uuid)) {
             return done(Set.of());
@@ -419,6 +425,12 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
             return done(idempotency.execute(primary, operationId, fingerprint, () -> op.get().join()));
         } catch (IdempotencyMismatchException e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private static void requireDistinct(UUID from, UUID to) {
+        if (from.equals(to)) {
+            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
     }
 

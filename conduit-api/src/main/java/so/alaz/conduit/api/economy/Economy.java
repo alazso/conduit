@@ -30,7 +30,7 @@ import java.util.concurrent.CompletableFuture;
  * {@link #transfer} are <strong>magnitudes</strong>: the sign is implied by the
  * method name. A {@code null}, negative, or zero amount, or an amount whose
  * scale exceeds {@link Currency#decimalPlaces()}, is a programming error and
- * throws {@link IllegalArgumentException} synchronously at the call boundary —
+ * throws {@link IllegalArgumentException} synchronously at the call boundary:
  * the returned future does not carry these failures. {@link #set(UUID, BigDecimal)}
  * additionally permits zero (a legitimate balance state) but rejects negatives.
  */
@@ -194,6 +194,10 @@ public interface Economy extends Capable {
     // --- Atomic Transfer ---
 
     /**
+     * <p>{@code from} and {@code to} must be different accounts: a transfer from an
+     * account to itself throws {@link IllegalArgumentException} or resolves to a
+     * non-success result, and never changes a balance.
+     *
      * @param from   the source account
      * @param to     the destination account
      * @param amount the positive magnitude to transfer
@@ -202,6 +206,10 @@ public interface Economy extends Capable {
     @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount);
 
     /**
+     * <p>{@code from} and {@code to} must be different accounts: a transfer from an
+     * account to itself throws {@link IllegalArgumentException} or resolves to a
+     * non-success result, and never changes a balance.
+     *
      * @param from   the source account
      * @param to     the destination account
      * @param amount the positive magnitude to transfer

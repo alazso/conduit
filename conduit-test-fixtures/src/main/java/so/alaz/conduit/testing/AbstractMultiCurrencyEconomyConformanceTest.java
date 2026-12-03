@@ -114,4 +114,17 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
         EconomyResult result = economy.withdraw(uuid, money("5.00"), unsupportedCurrency()).join();
         assertThat(result).isInstanceOf(EconomyResult.CurrencyNotSupported.class);
     }
+
+    @Test
+    void transfer_to_the_same_account_is_refused_and_changes_nothing() {
+        UUID account = UUID.randomUUID();
+        Currency currency = supportedNonDefaultCurrency();
+        economy.createAccount(account).join();
+        economy.deposit(account, money("50"), currency).join();
+
+        AbstractEconomyConformanceTest.assertRefused(
+                () -> economy.transfer(account, account, money("5"), currency).join());
+
+        assertThat(economy.getBalance(account, currency).join().amount()).isEqualByComparingTo("50");
+    }
 }

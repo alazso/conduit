@@ -11,6 +11,8 @@ dependencies {
 
     testImplementation(project(":conduit-api"))
     testImplementation(project(":conduit-test-fixtures"))
+    testImplementation(project(path = ":conduit-core", configuration = "shadowRuntimeElements"))
+    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("org.assertj:assertj-core:$assertjVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

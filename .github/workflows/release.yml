@@ -30,6 +30,8 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           set -euo pipefail
           GRADLE_VERSION="$(sed -n 's/^version=//p' gradle.properties | tr -d '[:space:]')"
@@ -46,26 +48,38 @@ jobs:
             fi
           else
             TAG="v${GRADLE_VERSION}"
+            TAG_SHA="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}" || true)"
+            if [ "$DRY_RUN" != "true" ] && [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "Tag $TAG points at ${TAG_SHA}, this run builds ${GITHUB_SHA}. Run the workflow from the tag." >&2
+              exit 1
+            fi
           fi
           echo "version=${GRADLE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
 
-      - name: Skip if release already published
+      - name: Skip if release is complete
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
           TAG="${{ steps.version.outputs.tag }}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          if [ "${{ steps.version.outputs.dry_run }}" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          ASSET_COUNT="$(gh release view "$TAG" --json assets -q '.assets | length')"
-          if [ "$ASSET_COUNT" -ge 4 ]; then
-            echo "Release $TAG already has ${ASSET_COUNT} assets; skipping duplicate publish."
+          MISSING_ASSETS="$(bash .github/scripts/release.sh missing-assets "$VERSION" "$TAG")"
+          MISSING_MODULES="$(bash .github/scripts/release.sh missing-modules "$VERSION")"
+          if [ -z "$MISSING_ASSETS" ] && [ -z "$MISSING_MODULES" ]; then
+            echo "Release $TAG has every expected asset and Maven module; nothing to publish."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
+            echo "Missing release assets:"
+            echo "${MISSING_ASSETS:-none}"
+            echo "Missing Maven modules:"
+            echo "${MISSING_MODULES:-none}"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -80,50 +94,20 @@ jobs:
         if: steps.published.outputs.skip != 'true'
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build conduit-api and conduit-core
+      - name: Build and test every module
         if: steps.published.outputs.skip != 'true'
-        run: |
-          ./gradlew \
-            :conduit-api:build \
-            :conduit-core:build \
-            :conduit-api:javadoc \
-            :conduit-core:javadoc \
-            --no-configuration-cache \
-            --stacktrace
-
-      - name: Publish conduit-api to repo.alaz.so
-        if: steps.published.outputs.skip != 'true' && (github.event_name == 'push' || inputs.dry_run != true)
-        env:
-          ALAZSO_REPO_USER: ${{ secrets.ALAZSO_REPO_USER }}
-          ALAZSO_REPO_TOKEN: ${{ secrets.ALAZSO_REPO_TOKEN }}
-        run: |
-          ./gradlew :conduit-api:publishLibraryPublicationToAlazsoRepository \
-            --no-configuration-cache \
-            --stacktrace
+        run: ./gradlew build --no-configuration-cache --stacktrace
 
       - name: Stage release artifacts
         if: steps.published.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}"
-          STAGING="release-artifacts"
-          mkdir -p "$STAGING"
+          bash .github/scripts/release.sh stage "${{ steps.version.outputs.version }}" release-artifacts
+          ls -lh release-artifacts
 
-          cp "conduit-core/build/libs/conduit-core-${VERSION}.jar" \
-            "$STAGING/conduit-${VERSION}.jar"
-          cp "conduit-api/build/libs/conduit-api-${VERSION}.jar" \
-            "$STAGING/conduit-api-${VERSION}.jar"
-          cp "conduit-core/build/libs/conduit-core-${VERSION}-javadoc.jar" \
-            "$STAGING/conduit-${VERSION}-javadoc.jar"
-          cp "conduit-api/build/libs/conduit-api-${VERSION}-javadoc.jar" \
-            "$STAGING/conduit-api-${VERSION}-javadoc.jar"
-
-          (cd "conduit-core/build/docs/javadoc" && \
-            zip -rq "${GITHUB_WORKSPACE}/${STAGING}/conduit-${VERSION}-javadoc.zip" .)
-          (cd "conduit-api/build/docs/javadoc" && \
-            zip -rq "${GITHUB_WORKSPACE}/${STAGING}/conduit-api-${VERSION}-javadoc.zip" .)
-
-          ls -lh "$STAGING"
+      - name: Inspect bridge jars
+        if: steps.published.outputs.skip != 'true'
+        run: bash .github/scripts/release.sh inspect "${{ steps.version.outputs.version }}" release-artifacts
 
       - name: Upload release artifact bundle
         if: steps.published.outputs.skip != 'true'
@@ -134,38 +118,19 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: steps.published.outputs.skip != 'true' && (github.event_name == 'push' || inputs.dry_run != true)
+        if: steps.published.outputs.skip != 'true' && steps.version.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
-          TAG="${{ steps.version.outputs.tag }}"
-          STAGING="release-artifacts"
           NOTES="${RUNNER_TEMP}/release-notes.md"
+          bash .github/scripts/release.sh notes "$VERSION" > "$NOTES"
+          bash .github/scripts/release.sh publish-release             "$VERSION" "${{ steps.version.outputs.tag }}" "$GITHUB_SHA" release-artifacts "$NOTES"
 
-          {
-            echo "## Conduit ${VERSION}"
-            echo
-            echo "Version \`${VERSION}\` from \`gradle.properties\` (also injected into \`paper-plugin.yml\` at build time)."
-            echo
-            echo "### Artifacts"
-            echo
-            echo "| File | Description |"
-            echo "| --- | --- |"
-            echo "| \`conduit-${VERSION}.jar\` | Conduit Paper/Folia plugin (bundles the API) |"
-            echo "| \`conduit-api-${VERSION}.jar\` | Standalone API library for bridge authors |"
-            echo "| \`conduit-${VERSION}-javadoc.jar\` | Javadoc JAR for the runtime module |"
-            echo "| \`conduit-api-${VERSION}-javadoc.jar\` | Javadoc JAR for the API module |"
-            echo "| \`conduit-${VERSION}-javadoc.zip\` | Browseable HTML Javadoc for the runtime |"
-            echo "| \`conduit-api-${VERSION}-javadoc.zip\` | Browseable HTML Javadoc for the API |"
-          } > "$NOTES"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$STAGING"/* --clobber
-          else
-            gh release create "$TAG" \
-              --title "Conduit ${VERSION}" \
-              --notes-file "$NOTES" \
-              "$STAGING"/*
-          fi
+      - name: Publish conduit-api and conduit-test-fixtures to repo.alaz.so
+        if: steps.published.outputs.skip != 'true' && steps.version.outputs.dry_run != 'true'
+        env:
+          ALAZSO_REPO_USER: ${{ secrets.ALAZSO_REPO_USER }}
+          ALAZSO_REPO_TOKEN: ${{ secrets.ALAZSO_REPO_TOKEN }}
+        run: bash .github/scripts/release.sh publish-modules "${{ steps.version.outputs.version }}"

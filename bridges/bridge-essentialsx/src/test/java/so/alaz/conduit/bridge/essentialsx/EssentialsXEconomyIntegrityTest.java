@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Money-integrity tests for the EssentialsX bridge: transfer atomicity under a
@@ -37,16 +38,31 @@ class EssentialsXEconomyIntegrityTest {
                 super.setBalance(uuid, balance);
             }
         };
-        backend.ensureAccount(from);
+        backend.join(from);
         backend.setBalance(from, new BigDecimal("100.00"));
-        backend.ensureAccount(to);
+        backend.join(to);
 
         Economy economy = new EssentialsXEconomy(backend, Runnable::run);
         EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00")).join();
 
         assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
-        // The debit must have been rolled back — no money destroyed.
         assertThat(backend.balance(from)).isEqualByComparingTo("100.00");
+    }
+
+    @Test
+    void transfer_to_the_same_account_is_refused_and_does_not_mint() {
+        UUID account = UUID.randomUUID();
+        FakeEssentialsBackend backend = new FakeEssentialsBackend();
+        backend.join(account);
+        backend.setBalance(account, new BigDecimal("100.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        Throwable refusal = catchThrowable(() -> economy.transfer(account, account, TEN).join());
+        Throwable refusalWithReason = catchThrowable(() -> economy.transfer(account, account, TEN, "self").join());
+
+        assertThat(backend.balance(account)).isEqualByComparingTo("100.00");
+        assertThat(refusal).isInstanceOf(IllegalArgumentException.class);
+        assertThat(refusalWithReason).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -65,7 +81,7 @@ class EssentialsXEconomyIntegrityTest {
     void concurrent_withdrawals_never_overdraw() throws Exception {
         UUID account = UUID.randomUUID();
         FakeEssentialsBackend backend = new FakeEssentialsBackend();
-        backend.ensureAccount(account);
+        backend.join(account);
         backend.setBalance(account, new BigDecimal("100.00")); // exactly 10 withdrawals of 10
 
         ExecutorService pool = Executors.newFixedThreadPool(8);

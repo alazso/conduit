@@ -1,0 +1,148 @@
+package so.alaz.conduit.bridge.playerpoints;
+
+import org.bukkit.event.Event;
+import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import so.alaz.conduit.api.capability.Capability;
+import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
+import so.alaz.conduit.api.result.EconomyResult;
+import so.alaz.conduit.core.economy.EconomyDispatcher;
+import so.alaz.conduit.core.interceptor.InterceptorBus;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Account lifecycle, host refusals and read failures in the PlayerPoints bridge,
+ * against a fake that mirrors PlayerPoints: every UUID has an account and none
+ * can be created, deleted or renamed.
+ */
+class PlayerPointsEconomyLifecycleTest {
+
+    private static final BigDecimal TEN = new BigDecimal("10");
+
+    private final UUID alice = UUID.randomUUID();
+    private final UUID bob = UUID.randomUUID();
+    private final List<Event> events = new CopyOnWriteArrayList<>();
+
+    private FakePlayerPointsBackend backend;
+    private Economy economy;
+
+    @BeforeEach
+    void setUp() {
+        backend = new FakePlayerPointsBackend();
+        backend.set(alice, 75);
+        economy = dispatched(backend);
+    }
+
+    @Test
+    void deleteAccount_is_ProviderError_and_leaves_the_balance_unchanged() {
+        EconomyResult result = economy.deleteAccount(alice).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
+                error -> assertThat(error.message()).contains("cannot delete"));
+        assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void renameAccount_is_ProviderError() {
+        EconomyResult result = economy.renameAccount(alice, "Renamed").join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
+                error -> assertThat(error.message()).contains("keeps no name"));
+        assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void createAccount_succeeds_with_the_current_balance_and_changes_nothing() {
+        EconomyResult result = economy.createAccount(alice).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class,
+                success -> assertThat(success.newBalance()).isEqualByComparingTo("75"));
+        assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void vetoed_changes_are_ProviderError_with_no_event_and_no_balance_change() {
+        backend.vetoChanges();
+
+        assertThat(settled(economy.deposit(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(settled(economy.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(settled(economy.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(settled(economy.transfer(alice, bob, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+
+        assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(backend.look(bob)).isZero();
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void throwing_changes_are_ProviderError_with_no_event() {
+        FakePlayerPointsBackend throwing = new FakePlayerPointsBackend() {
+            @Override
+            public boolean give(@NotNull UUID uuid, int amount) {
+                throw new PlayerPointsBackendException("simulated give failure", null);
+            }
+
+            @Override
+            public boolean take(@NotNull UUID uuid, int amount) {
+                throw new PlayerPointsBackendException("simulated take failure", null);
+            }
+
+            @Override
+            public boolean set(@NotNull UUID uuid, int amount) {
+                throw new PlayerPointsBackendException("simulated set failure", null);
+            }
+
+            @Override
+            public int look(@NotNull UUID uuid) {
+                return 75;
+            }
+        };
+        Economy failing = dispatched(throwing);
+
+        assertThat(settled(failing.deposit(alice, TEN))).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
+                error -> assertThat(error.cause()).isInstanceOf(PlayerPointsBackendException.class));
+        assertThat(settled(failing.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(settled(failing.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void failed_balance_read_completes_exceptionally() {
+        backend.failReads();
+
+        assertThatThrownBy(() -> economy.getBalance(alice).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCauseInstanceOf(PlayerPointsBackendException.class);
+    }
+
+    @Test
+    void preflight_capability_is_not_declared() {
+        assertThat(economy.capabilities()).doesNotContain(Capability.ECONOMY_PREFLIGHT);
+        assertThatThrownBy(() -> economy.canDeposit(alice, TEN))
+                .isInstanceOf(CapabilityNotSupportedException.class);
+    }
+
+    private Economy dispatched(PlayerPointsBackend target) {
+        return new EconomyDispatcher(new PlayerPointsEconomy(target, Runnable::run), new InterceptorBus(), events::add);
+    }
+
+    private static EconomyResult settled(CompletableFuture<EconomyResult> future) {
+        assertThat(future).isCompleted();
+        return future.join();
+    }
+}

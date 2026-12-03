@@ -120,6 +120,27 @@ class EconomyDispatcherTest {
     }
 
     @Test
+    void createAccount_on_an_existing_account_succeeds_and_publishes_no_account_event() {
+        EconomyResult result = dispatcher.createAccount(alice).join();
+
+        assertThat(result).isInstanceOf(EconomyResult.Success.class);
+        assertThat(backing.getBalance(alice).join().amount()).isEqualByComparingTo("100.00");
+        assertThat(events.ofType(EconomyAccountEvent.class)).isEmpty();
+    }
+
+    @Test
+    void createAccount_on_a_new_account_publishes_one_CREATED_event() {
+        UUID bob = UUID.randomUUID();
+
+        dispatcher.createAccount(bob).join();
+        dispatcher.createAccount(bob).join();
+
+        List<EconomyAccountEvent> published = events.ofType(EconomyAccountEvent.class);
+        assertThat(published).hasSize(1);
+        assertThat(published.get(0).getType()).isEqualTo(AccountEventType.CREATED);
+    }
+
+    @Test
     void dispatcher_exposes_unwrapped_delegate() {
         Economy delegate = dispatcher.delegate();
         assertThat(delegate).isSameAs(backing);

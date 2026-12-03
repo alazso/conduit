@@ -30,6 +30,13 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
+        if (essentials.getSettings().isEcoDisabled()) {
+            getComponentLogger().error(Component.text(
+                    "The EssentialsX economy is disabled (disable-eco: true); the Conduit EssentialsX bridge will not register.",
+                    NamedTextColor.RED));
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         Executor asyncExecutor = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
         this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), asyncExecutor);

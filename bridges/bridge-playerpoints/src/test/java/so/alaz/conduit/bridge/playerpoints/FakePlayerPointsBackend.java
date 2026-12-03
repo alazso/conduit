@@ -11,47 +11,92 @@ import java.util.concurrent.ConcurrentMap;
  * In-memory {@link PlayerPointsBackend} for exercising the bridge translation
  * logic without a live PlayerPoints/server.
  *
- * <p>Unlike production, this fake models account existence explicitly (via a
- * tracked set) so the shared conformance suite — which asserts existence
- * transitions across create/delete — exercises the bridge's
- * {@link so.alaz.conduit.api.result.EconomyResult.AccountNotFound} paths.
+ * <p>The default mode mirrors production: every UUID has an account, and create,
+ * delete and rename answer {@code false}. {@link #withAccountLifecycle()} models
+ * a host that tracks accounts and can create, delete and rename them, which
+ * PlayerPoints cannot; the shared conformance suite needs it because it asserts
+ * existence transitions across create and delete.
  */
 class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     private final Set<UUID> accounts = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<UUID, Integer> points = new ConcurrentHashMap<>();
+    private final boolean accountLifecycle;
+    private volatile boolean changesVetoed;
+    private volatile boolean readsFail;
+
+    FakePlayerPointsBackend() {
+        this(false);
+    }
+
+    private FakePlayerPointsBackend(boolean accountLifecycle) {
+        this.accountLifecycle = accountLifecycle;
+    }
+
+    static FakePlayerPointsBackend withAccountLifecycle() {
+        return new FakePlayerPointsBackend(true);
+    }
+
+    // Mirrors a cancelled PlayerPoints change event: give, take, set and pay answer false.
+    void vetoChanges() {
+        this.changesVetoed = true;
+    }
+
+    void failReads() {
+        this.readsFail = true;
+    }
 
     @Override
     public boolean hasAccount(@NotNull UUID uuid) {
-        return accounts.contains(uuid);
+        return !accountLifecycle || accounts.contains(uuid);
     }
 
     @Override
-    public void ensureAccount(@NotNull UUID uuid) {
-        accounts.add(uuid);
+    public boolean createAccount(@NotNull UUID uuid) {
+        if (!accountLifecycle) {
+            return false;
+        }
         points.putIfAbsent(uuid, 0);
+        return accounts.add(uuid);
     }
 
     @Override
-    public boolean removeAccount(@NotNull UUID uuid) {
+    public boolean deleteAccount(@NotNull UUID uuid) {
+        if (!accountLifecycle) {
+            return false;
+        }
         points.remove(uuid);
         return accounts.remove(uuid);
     }
 
     @Override
+    public boolean renameAccount(@NotNull UUID uuid, @NotNull String newName) {
+        return accountLifecycle && accounts.contains(uuid);
+    }
+
+    @Override
     public int look(@NotNull UUID uuid) {
+        if (readsFail) {
+            throw new PlayerPointsBackendException("simulated read failure for " + uuid, null);
+        }
         return points.getOrDefault(uuid, 0);
     }
 
     @Override
     public boolean give(@NotNull UUID uuid, int amount) {
+        if (changesVetoed) {
+            return false;
+        }
         points.merge(uuid, amount, Integer::sum);
         return true;
     }
 
     @Override
     public boolean take(@NotNull UUID uuid, int amount) {
-        int current = look(uuid);
+        if (changesVetoed) {
+            return false;
+        }
+        int current = points.getOrDefault(uuid, 0);
         if (current < amount) {
             return false;
         }
@@ -61,13 +106,19 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean set(@NotNull UUID uuid, int amount) {
+        if (changesVetoed) {
+            return false;
+        }
         points.put(uuid, amount);
         return true;
     }
 
     @Override
     public boolean pay(@NotNull UUID from, @NotNull UUID to, int amount) {
-        int fromBalance = look(from);
+        if (changesVetoed) {
+            return false;
+        }
+        int fromBalance = points.getOrDefault(from, 0);
         if (fromBalance < amount) {
             return false;
         }
