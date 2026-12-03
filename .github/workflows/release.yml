@@ -54,6 +54,7 @@ jobs:
               exit 1
             fi
           fi
+          bash .github/scripts/release.sh changelog "$GRADLE_VERSION" > /dev/null
           echo "version=${GRADLE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"

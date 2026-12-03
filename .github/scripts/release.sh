@@ -8,6 +8,7 @@ MAVEN_GROUP_PATH="so/alaz/conduit"
 MAVEN_MODULES=(conduit-api conduit-test-fixtures)
 BRIDGES=(essentialsx playerpoints)
 GRADLEW="${GRADLEW:-./gradlew}"
+CHANGELOG="${CHANGELOG:-CHANGELOG.md}"
 
 die() {
   echo "$*" >&2
@@ -193,19 +194,73 @@ descriptor_value() {
   sed -n "s/^$2: *//p" "bridges/bridge-$1/src/main/resources/paper-plugin.yml" | tr -d '"[:space:]'
 }
 
+# Prints the body of the "## [<version>]" section of $CHANGELOG without leading or trailing blank lines.
+# The section ends at the next level 2 heading or at the first link reference definition.
+changelog() {
+  local version="${1:-}" body status=0
+  [ -n "$version" ] || die "Usage: release.sh changelog <version>"
+  [ -f "$CHANGELOG" ] || die "Changelog file not found: $CHANGELOG"
+  body="$(awk -v heading="## [${version}]" '
+    { sub(/\r$/, "") }
+    !found {
+      if (index($0, heading) == 1) {
+        rest = substr($0, length(heading) + 1)
+        if (rest == "" || rest ~ /^[ \t]/) found = 1
+      }
+      next
+    }
+    done { next }
+    /^## / || /^\[[^]]*\]:/ { done = 1; next }
+    /^[ \t]*$/ { if (started) blanks++; next }
+    {
+      while (blanks > 0) { print ""; blanks-- }
+      started = 1
+      if ($0 !~ /^#/) content = 1
+      print
+    }
+    END {
+      if (!found) exit 3
+      if (!content) exit 4
+    }
+  ' "$CHANGELOG")" || status=$?
+  case "$status" in
+    0) ;;
+    3) die "$CHANGELOG has no \"## [${version}]\" section" ;;
+    4) die "The \"## [${version}]\" section of $CHANGELOG has no entries" ;;
+    *) die "Could not read $CHANGELOG" ;;
+  esac
+  printf '%s\n' "$body"
+}
+
+# Adds one "#" to every Markdown heading outside fenced code blocks.
+demote_headings() {
+  awk '
+    /^(```|~~~)/ { fence = !fence }
+    !fence && /^#+ / { $0 = "#" $0 }
+    { print }
+  '
+}
+
 notes() {
-  local version="$1" essentials playerpoints paper
+  local version="$1" essentials playerpoints paper changes
   essentials="$(sed -n 's/.*"net\.essentialsx:EssentialsX:\([^"]*\)".*/\1/p' bridges/bridge-essentialsx/build.gradle.kts)"
   playerpoints="$(sed -n 's/^val playerPointsVersion = "\([^"]*\)".*/\1/p' build.gradle.kts)"
   paper="$(descriptor_value essentialsx api-version)"
   [ -n "$essentials" ] || die "Could not read the EssentialsX version"
   [ -n "$playerpoints" ] || die "Could not read the PlayerPoints version"
   [ -n "$paper" ] || die "Could not read the bridge api-version"
+  # A failed command substitution inside the heredoc below would not stop the script.
+  changes="$(changelog "$version")" || exit 1
+  changes="$(demote_headings <<< "$changes")"
 
   cat <<EOF
 ## Conduit ${version}
 
 Version \`${version}\` from \`gradle.properties\` (also injected into \`paper-plugin.yml\` at build time).
+
+### Changes
+
+${changes}
 
 ### Artifacts
 
@@ -248,6 +303,7 @@ case "$command" in
   maven-base) maven_base "$@" ;;
   publish-release) publish_release "$@" ;;
   publish-modules) publish_modules "$@" ;;
+  changelog) changelog "$@" ;;
   notes) notes "$@" ;;
   *) die "Unknown command: $command" ;;
 esac
