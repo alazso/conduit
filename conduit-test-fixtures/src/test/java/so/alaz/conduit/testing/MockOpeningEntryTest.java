@@ -76,6 +76,22 @@ class MockOpeningEntryTest {
     }
 
     @Test
+    void transfer_failing_between_legs_creates_no_recipient_record() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        economy.createAccount(from).join();
+
+        economy.failNextTransferBetweenLegs();
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("10.00")).join();
+
+        assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(economy.hasAccount(to).join()).isFalse();
+        assertThat(history(to)).isEmpty();
+        assertThat(history(from)).extracting(Transaction::type).containsExactly(TransactionType.SYSTEM);
+        assertThat(economy.getBalance(from).join().amount()).isEqualByComparingTo(OPENING);
+    }
+
+    @Test
     void re_creation_after_delete_writes_no_second_opening_entry() {
         UUID account = UUID.randomUUID();
         economy.createAccount(account).join();

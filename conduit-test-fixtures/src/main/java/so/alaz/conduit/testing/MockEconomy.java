@@ -87,6 +87,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * A lifecycle success has the account's default-currency balance, no
  * transaction, no entries and no operation id.
  *
+ * <p>A transfer commits both legs or neither, and the mock declares
+ * {@link Capability#ECONOMY_ATOMIC_TRANSFER} by default.
+ * {@link #failNextTransferBetweenLegs()} makes the next transfer fail after its
+ * debit leg is applied and before its credit leg: the debit is rolled back and
+ * the transfer answers {@link EconomyResult.ProviderError}.
+ *
  * <p>All operations complete synchronously (the returned futures are already
  * complete); tests {@code join()} them explicitly. Monetary values are
  * {@link BigDecimal} throughout, with no {@code double} anywhere.
@@ -112,6 +118,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     private final Map<UUID, List<Transaction>> history = new ConcurrentHashMap<>();
     private final IdempotencyStore idempotency = new IdempotencyStore();
     private final Map<String, Bank> banks = new ConcurrentHashMap<>();
+    private boolean failBetweenLegs;
 
     private MockEconomy(Builder builder) {
         super(builder.name, builder.defaultCurrency, builder.capabilities);
@@ -278,15 +285,32 @@ public final class MockEconomy extends AbstractEconomyProvider
         if (fromBefore.compareTo(amount) < 0) {
             return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
         }
-        Map<String, BigDecimal> target = open(to);
         BigDecimal fromAfter = fromBefore.subtract(amount);
+        source.put(currency.id(), fromAfter);
+        if (failBetweenLegs) {
+            failBetweenLegs = false;
+            source.put(currency.id(), fromBefore);
+            return new EconomyResult.ProviderError(
+                    "Injected failure between the legs of the transfer; neither leg was committed", null);
+        }
+        Map<String, BigDecimal> target = open(to);
         BigDecimal toBefore = target.getOrDefault(currency.id(), BigDecimal.ZERO);
         BigDecimal toAfter = toBefore.add(amount);
-        source.put(currency.id(), fromAfter);
         target.put(currency.id(), toAfter);
         Transaction out = record(request, TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
         Transaction in = record(request, TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
         return committed(request, currency, fromAfter, List.of(out, in));
+    }
+
+    /**
+     * Make the next transfer fail after its debit leg is applied and before its
+     * credit leg. The debit is rolled back, no record or history entry is
+     * written, and the transfer answers {@link EconomyResult.ProviderError}. A
+     * transfer refused before its debit leg (an unknown currency, no source
+     * record, insufficient funds) leaves the failure armed.
+     */
+    public synchronized void failNextTransferBetweenLegs() {
+        failBetweenLegs = true;
     }
 
     // --- Multi-currency ---
@@ -536,7 +560,8 @@ public final class MockEconomy extends AbstractEconomyProvider
         private final Set<Capability> capabilities = EnumSet.of(
                 Capability.ECONOMY_OFFLINE_PLAYERS,
                 Capability.ECONOMY_FRACTIONAL_BALANCES,
-                Capability.ECONOMY_PREFLIGHT);
+                Capability.ECONOMY_PREFLIGHT,
+                Capability.ECONOMY_ATOMIC_TRANSFER);
         private final Map<UUID, BigDecimal> seededAccounts = new LinkedHashMap<>();
         private BigDecimal openingBalance = BigDecimal.ZERO;
 
