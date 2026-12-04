@@ -49,7 +49,8 @@ import java.util.logging.Logger;
  * once, when it registers, and every economy lookup returns that handle. The
  * handle is retired when the provider is unregistered or its plugin is purged.
  * Every change of the active economy backend publishes one
- * {@link ActiveProviderChangeEvent} carrying handles. A configured provider
+ * {@link ActiveProviderChangeEvent} carrying handles. Once
+ * {@link #armOverrideWarning()} has been called, a configured provider
  * override that matches no registered id while a provider is registered is
  * logged once per distinct value. Any other provider keeps the hierarchy rules
  * of the registered type and publishes no change event.
@@ -102,6 +103,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final ProviderSubscriptions subscriptions;
 
     private long seq;
+    private boolean overrideWarningArmed;
     private volatile @Nullable String economyProviderOverride;
 
     /**
@@ -397,6 +399,25 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     /**
+     * Start logging the unmatched override warning; before the first call no
+     * such warning is logged. The warning is logged at once when an override
+     * is configured, at least one economy provider is registered and none has
+     * the override's id, and after that by every later change that leaves the
+     * registry in that state, once per distinct override value ignoring case.
+     * Calling it again logs nothing new.
+     */
+    public void armOverrideWarning() {
+        String warning;
+        synchronized (lock) {
+            overrideWarningArmed = true;
+            warning = overrideWarning();
+        }
+        if (warning != null) {
+            logger.warning(warning);
+        }
+    }
+
+    /**
      * @return the configured provider override while it matches no registered
      *         economy provider id, otherwise empty
      */
@@ -559,14 +580,15 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     /**
-     * A warning, once per distinct override value ignoring case, when an
-     * override is configured, at least one economy provider is registered and
-     * none has the override's id. Always invoked under {@code lock}.
+     * A warning, once per distinct override value ignoring case, when the
+     * warning is armed, an override is configured, at least one economy
+     * provider is registered and none has the override's id. Always invoked
+     * under {@code lock}.
      */
     private @Nullable String overrideWarning() {
         String override = economyProviderOverride;
         Registration active = activeEconomy();
-        if (override == null || active == null || economyById(override) != null
+        if (!overrideWarningArmed || override == null || active == null || economyById(override) != null
                 || !warnedOverrides.add(override.toLowerCase(Locale.ROOT))) {
             return null;
         }
@@ -576,9 +598,11 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     /**
      * Run the work of a state change after the lock is released: log the
-     * warning, hand the events to the publisher, run the
-     * {@code whenProviderAvailable} consumers, then release the subscription
-     * calls of the change and drain the delivery queue.
+     * warning, hand the events to the publisher, release the subscription calls
+     * of the change, run the {@code whenProviderAvailable} consumers, then
+     * drain the delivery queue. The subscription calls are released before the
+     * consumers run, so a {@code subscribeProvider} call made by one of them
+     * drains the calls of this change and its own first call before it returns.
      */
     private void deliver(Batch batch) {
         try {
@@ -594,19 +618,19 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                     logger.log(Level.WARNING, "Publishing " + event.getEventName() + " failed", failure);
                 }
             }
-            for (DeferredConsumer pendingConsumer : batch.deferred) {
-                try {
-                    pendingConsumer.consumer().accept(pendingConsumer.provider());
-                } catch (VirtualMachineError error) {
-                    throw error;
-                } catch (Throwable failure) {
-                    logger.log(Level.WARNING, "A whenProviderAvailable consumer for "
-                            + pendingConsumer.service().getName() + " threw", failure);
-                }
-            }
         } finally {
             if (batch.delivery != null) {
                 batch.delivery.ready();
+            }
+        }
+        for (DeferredConsumer pendingConsumer : batch.deferred) {
+            try {
+                pendingConsumer.consumer().accept(pendingConsumer.provider());
+            } catch (VirtualMachineError error) {
+                throw error;
+            } catch (Throwable failure) {
+                logger.log(Level.WARNING, "A whenProviderAvailable consumer for "
+                        + pendingConsumer.service().getName() + " threw", failure);
             }
         }
         subscriptions.drain();

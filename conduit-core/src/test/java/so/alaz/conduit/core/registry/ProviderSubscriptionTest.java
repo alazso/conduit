@@ -171,7 +171,7 @@ class ProviderSubscriptionTest {
                 registry.register(mock("Third"), providers, ServicePriority.Highest);
                 seenWhileBlocked.set(seen.size());
                 drainerReturnedWhileBlocked.set(drainerReturned.get());
-                drainerStateWhileBlocked.set(drainer.get().getState());
+                drainerStateWhileBlocked.set(awaitParked(drainer.get()));
             } finally {
                 release.countDown();
             }
@@ -225,6 +225,22 @@ class ProviderSubscriptionTest {
         registry.register(mock("Second"), providers, ServicePriority.High);
 
         assertThat(trace).containsExactly("outer First", "inner First", "subscribed", "outer Second", "inner Second");
+    }
+
+    @Test
+    void subscription_made_inside_a_whenProviderAvailable_consumer_gets_its_first_call_before_subscribeProvider_returns() {
+        List<String> trace = new ArrayList<>();
+        registry.subscribeProvider(Economy.class, subscriber, handle -> trace.add("shop " + handle.getName()));
+        registry.whenProviderAvailable(Economy.class, available -> {
+            registry.subscribeProvider(Economy.class, TestPlugins.named("Other"),
+                    handle -> trace.add("other " + handle.getName()));
+            trace.add("subscribeProvider returned");
+        });
+
+        registry.register(mock("Coins"), providers, ServicePriority.Normal);
+        trace.add("register returned");
+
+        assertThat(trace).containsExactly("shop Coins", "other Coins", "subscribeProvider returned", "register returned");
     }
 
     @Test
@@ -334,6 +350,26 @@ class ProviderSubscriptionTest {
     @SuppressWarnings("unchecked")
     private static <T> Consumer<T> as(Consumer<?> consumer) {
         return (Consumer<T>) consumer;
+    }
+
+    /**
+     * Polls the state of {@code thread} until it is parked or ten seconds pass.
+     *
+     * @return the last state seen
+     */
+    private static Thread.State awaitParked(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        Thread.State state = thread.getState();
+        while (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            state = thread.getState();
+        }
+        return state;
     }
 
     private static void await(CountDownLatch latch) {

@@ -295,6 +295,33 @@ class EconomyDispatcherTest {
     }
 
     @Test
+    void cancelled_lifecycle_futures_do_not_suppress_the_account_events_of_a_later_Success() {
+        CompletableFuture<EconomyResult> created = new CompletableFuture<>();
+        CompletableFuture<EconomyResult> deleted = new CompletableFuture<>();
+        CompletableFuture<EconomyResult> renamed = new CompletableFuture<>();
+        Economy pending = forwarding((method, args) -> switch (method.getName()) {
+            case "createAccount" -> created;
+            case "deleteAccount" -> deleted;
+            case "renameAccount" -> renamed;
+            default -> NOT_HANDLED;
+        });
+        EconomyDispatcher guarded = new EconomyDispatcher(pending, interceptors, events);
+        UUID bob = UUID.randomUUID();
+
+        List<CompletableFuture<EconomyResult>> returned = List.of(
+                guarded.createAccount(bob), guarded.renameAccount(bob, "Bob"), guarded.deleteAccount(bob));
+        returned.forEach(future -> future.cancel(false));
+        EconomyResult.Success lifecycle = new EconomyResult.Success(bob, backing.defaultCurrency(), BigDecimal.ZERO, null);
+        created.complete(lifecycle);
+        renamed.complete(lifecycle);
+        deleted.complete(lifecycle);
+
+        assertThat(returned).allSatisfy(future -> assertThat(future).isCancelled());
+        assertThat(events.ofType(EconomyAccountEvent.class)).extracting(EconomyAccountEvent::getType)
+                .containsExactly(AccountEventType.CREATED, AccountEventType.RENAMED, AccountEventType.DELETED);
+    }
+
+    @Test
     void dispatcher_exposes_unwrapped_delegate() {
         Economy delegate = dispatcher.delegate();
         assertThat(delegate).isSameAs(backing);

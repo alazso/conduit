@@ -88,6 +88,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * A lifecycle success has the account's default-currency balance, no
  * transaction, no entries and no operation id.
  *
+ * <p>{@link #createBank(String, UUID)} for a bank that exists answers
+ * {@code Rejected} with the code {@code <name>:bank_exists}, and
+ * {@link #deleteBank(String)}, {@link #bankDeposit} and {@link #bankWithdraw}
+ * for a bank that does not exist answer {@code Rejected} with
+ * {@code <name>:no_such_bank}.
+ *
  * <p>A transfer commits both legs or neither, and the mock declares
  * {@link Capability#ECONOMY_ATOMIC_TRANSFER} by default.
  * {@link #failNextTransferBetweenLegs()} makes the next transfer fail after its
@@ -378,7 +384,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> createBank(@NotNull String name, @NotNull UUID owner) {
         if (banks.containsKey(name)) {
-            return done(new EconomyResult.ProviderError("Bank already exists: " + name, null));
+            return done(new EconomyResult.Rejected(code("bank_exists"), "Bank already exists: " + name));
         }
         Bank bank = new Bank(owner);
         bank.members.put(owner, EnumSet.of(AccountPermission.OWNER));
@@ -390,7 +396,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     public synchronized @NotNull CompletableFuture<EconomyResult> deleteBank(@NotNull String name) {
         Bank removed = banks.remove(name);
         if (removed == null) {
-            return done(new EconomyResult.ProviderError("No such bank: " + name, null));
+            return done(noSuchBank(name));
         }
         return done(success(removed.owner, removed.balance, null));
     }
@@ -410,7 +416,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     public synchronized @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
         Bank bank = banks.get(name);
         if (bank == null) {
-            return done(new EconomyResult.ProviderError("No such bank: " + name, null));
+            return done(noSuchBank(name));
         }
         BigDecimal before = bank.balance;
         bank.balance = before.add(amount);
@@ -423,7 +429,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     public synchronized @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
         Bank bank = banks.get(name);
         if (bank == null) {
-            return done(new EconomyResult.ProviderError("No such bank: " + name, null));
+            return done(noSuchBank(name));
         }
         if (bank.balance.compareTo(amount) < 0) {
             return done(insufficient(bank.balance, amount));
@@ -521,6 +527,10 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     private String code(String reason) {
         return getName().toLowerCase(Locale.ROOT) + ":" + reason;
+    }
+
+    private EconomyResult noSuchBank(String name) {
+        return new EconomyResult.Rejected(code("no_such_bank"), "No such bank: " + name);
     }
 
     private BigDecimal balanceOf(UUID uuid, Currency currency) {

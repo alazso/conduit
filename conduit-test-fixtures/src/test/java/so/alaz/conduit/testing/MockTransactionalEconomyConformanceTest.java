@@ -8,7 +8,7 @@ class MockTransactionalEconomyConformanceTest extends AbstractTransactionalEcono
 
     @Override
     protected TransactionalEconomy createTransactionalEconomy() {
-        economy = MockEconomy.builder().withCurrency("coins", "$", 2).build();
+        economy = MockEconomy.builder().withCurrency("coins", "$", 2).withCurrency("gems", "G", 0).build();
         return economy;
     }
 

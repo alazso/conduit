@@ -194,6 +194,7 @@ class ProviderRegistryEconomyTest {
     void unmatched_override_logs_one_warning() {
         LogCapture log = new LogCapture();
         ProviderRegistryImpl logged = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
+        logged.armOverrideWarning();
 
         logged.setEconomyProviderOverride("Missing");
         assertThat(log.records()).isEmpty();
@@ -217,6 +218,8 @@ class ProviderRegistryEconomyTest {
 
     @Test
     void unmatched_override_is_reported_until_a_matching_provider_registers() {
+        LogCapture log = new LogCapture();
+        registry = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
         registry.setEconomyProviderOverride("Ledger");
         assertThat(registry.unmatchedOverride()).contains("Ledger");
 
@@ -225,12 +228,32 @@ class ProviderRegistryEconomyTest {
 
         MockEconomy ledger = mock("ledger");
         registry.register(ledger, plugin, ServicePriority.Lowest);
+        registry.armOverrideWarning();
 
         assertThat(registry.unmatchedOverride()).isEmpty();
         assertThat(DispatchInvocationHandler.unwrap(registry.requireProvider(Economy.class))).isSameAs(ledger);
+        assertThat(log.records()).isEmpty();
 
         registry.setEconomyProviderOverride(null);
         assertThat(registry.unmatchedOverride()).isEmpty();
+    }
+
+    @Test
+    void override_warning_armed_while_only_another_provider_is_registered_logs_once() {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl logged = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
+        logged.setEconomyProviderOverride("Ledger");
+        logged.register(mock("EssentialsX"), plugin, ServicePriority.Normal);
+        assertThat(log.records()).isEmpty();
+
+        logged.armOverrideWarning();
+        logged.armOverrideWarning();
+        logged.register(mock("Coins"), plugin, ServicePriority.Low);
+
+        assertThat(log.records()).singleElement().satisfies(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getMessage()).contains("'Ledger'").contains("'EssentialsX'");
+        });
     }
 
     /** Minimal economy whose required API version is configurable. */

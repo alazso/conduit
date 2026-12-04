@@ -63,6 +63,7 @@ public abstract class AbstractEconomyConformanceTest {
     private static final long MODEL_SEED = 20260305L;
     private static final int MODEL_ACCOUNTS = 6;
     private static final int MODEL_OPERATIONS = 3000;
+    private static final BigDecimal EXACTNESS_CEILING = new BigDecimal("1000000000000000");
 
     private Economy economy;
 
@@ -355,6 +356,29 @@ public abstract class AbstractEconomyConformanceTest {
 
         economy.set(uuid, set).join();
         assertThat(balanceOf(uuid)).isEqualByComparingTo(set);
+
+        if (scale >= 1) {
+            economy.set(uuid, BigDecimal.ZERO).join();
+            economy.deposit(uuid, BigDecimal.valueOf(1, 1)).join();
+            EconomyResult second = economy.deposit(uuid, BigDecimal.valueOf(2, 1)).join();
+            assertThat(second).as("the second of two fractional deposits").isInstanceOfSatisfying(
+                    EconomyResult.Success.class, success -> assertThat(success.newBalance()).isEqualByComparingTo("0.3"));
+            assertThat(balanceOf(uuid)).as("balance after depositing 0.1 and 0.2").isEqualByComparingTo("0.3");
+        }
+
+        BigDecimal sixteenDigits = BigDecimal.valueOf(9_999_999_999_999_999L, scale);
+        if (sixteenDigits.compareTo(EXACTNESS_CEILING) <= 0) {
+            BigDecimal before = balanceOf(uuid);
+            EconomyResult wide = economy.set(uuid, sixteenDigits).join();
+            if (wide instanceof EconomyResult.Rejected rejected) {
+                assertThat(rejected.code()).as("code of a refused 16-digit balance")
+                        .isNotNull().startsWith(economy.getName().toLowerCase(Locale.ROOT) + ":");
+                assertThat(balanceOf(uuid)).isEqualByComparingTo(before);
+            } else {
+                assertThat(wide).as("set of a 16-digit balance").isInstanceOf(EconomyResult.Success.class);
+                assertThat(balanceOf(uuid)).as("16-digit balance read back").isEqualByComparingTo(sixteenDigits);
+            }
+        }
     }
 
     private void assertNoEffectUnlessCommitted(String operation, List<UUID> accounts, Supplier<EconomyResult> call) {
@@ -426,11 +450,22 @@ public abstract class AbstractEconomyConformanceTest {
                     .isFalse();
             assertThat(economy.hasAccount(fresh).join()).as("hasAccount after a successful createAccount").isTrue();
         }
+        if (declaresContract11()) {
+            if (existed) {
+                assertDeclinedAsExisting(created, "createAccount for a UUID the provider already holds");
+            } else {
+                assertThat(created).as("createAccount for a new account")
+                        .isInstanceOfAny(EconomyResult.Success.class, EconomyResult.Unsupported.class);
+            }
+        }
 
         UUID existing = UUID.randomUUID();
         prepareAccount(economy, existing);
-        assertThat(economy.createAccount(existing).join()).as("createAccount for an existing record")
-                .isNotInstanceOf(EconomyResult.Success.class);
+        EconomyResult again = economy.createAccount(existing).join();
+        assertThat(again).as("createAccount for an existing record").isNotInstanceOf(EconomyResult.Success.class);
+        if (declaresContract11()) {
+            assertDeclinedAsExisting(again, "createAccount for an existing record");
+        }
 
         UUID nobody = UUID.randomUUID();
         if (!economy.hasAccount(nobody).join()) {
@@ -594,6 +629,30 @@ public abstract class AbstractEconomyConformanceTest {
 
     private void assumeNoRecord(UUID uuid) {
         assumeFalse(economy.hasAccount(uuid).join(), "the provider holds a record for every account");
+    }
+
+    /**
+     * Whether the provider's {@link Economy#requiredApiVersion()} is 1.1 or
+     * later, which binds its {@code createAccount} answers to contract 1.1.
+     */
+    private boolean declaresContract11() {
+        String[] parts = economy.requiredApiVersion().trim().split("\\.");
+        int major = Integer.parseInt(parts[0]);
+        int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+        return major > 1 || (major == 1 && minor >= 1);
+    }
+
+    /**
+     * A {@code createAccount} answer for an account the provider already holds:
+     * {@code Unsupported}, or {@code Rejected} with the code
+     * {@code <provider id>:account_exists}.
+     */
+    private void assertDeclinedAsExisting(EconomyResult result, String call) {
+        assertThat(result).as(call).isInstanceOfAny(EconomyResult.Unsupported.class, EconomyResult.Rejected.class);
+        if (result instanceof EconomyResult.Rejected rejected) {
+            assertThat(rejected.code()).as("code of the Rejected answer to " + call)
+                    .isEqualTo(economy.getName().toLowerCase(Locale.ROOT) + ":account_exists");
+        }
     }
 
     private void assertLifecycleShape(EconomyResult.Success success, UUID account, BigDecimal balance) {

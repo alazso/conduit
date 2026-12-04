@@ -204,6 +204,65 @@ class PlayerPointsEconomyIntegrityTest {
     }
 
     @Test
+    void deposit_and_withdrawal_whose_applied_change_differs_are_Indeterminate() {
+        UUID account = UUID.randomUUID();
+        // A listener of the change event doubles gains and halves takes.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean give(@NotNull UUID uuid, int amount) {
+                return super.give(uuid, amount * 2);
+            }
+
+            @Override
+            public boolean take(@NotNull UUID uuid, int amount) {
+                return super.take(uuid, amount / 2);
+            }
+        };
+        backend.set(account, 100);
+        List<Event> events = new CopyOnWriteArrayList<>();
+        Economy economy = new EconomyDispatcher(new PlayerPointsEconomy(backend, Runnable::run),
+                new InterceptorBus(), events::add);
+
+        EconomyResult deposit = economy.deposit(account, TEN).join();
+        EconomyResult withdrawal = economy.withdraw(account, TEN).join();
+
+        assertThat(deposit).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown ->
+                assertThat(unknown.message()).contains("deposit").contains("reads 120 instead of 110"));
+        assertThat(withdrawal).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown ->
+                assertThat(unknown.message()).contains("withdrawal").contains("reads 115 instead of 110"));
+        assertThat(events).isEmpty();
+        assertThat(backend.look(account)).isEqualTo(115);
+    }
+
+    @Test
+    void transfer_whose_source_change_differs_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // A listener of the sender's change event lowers the amount taken by one point.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                boolean paid = super.pay(source, target, amount);
+                give(source, 1);
+                return paid;
+            }
+        };
+        backend.give(from, 100);
+        List<Event> events = new CopyOnWriteArrayList<>();
+        Economy economy = new EconomyDispatcher(new PlayerPointsEconomy(backend, Runnable::run),
+                new InterceptorBus(), events::add);
+
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown ->
+                assertThat(unknown.message()).contains("transfer").contains(from.toString())
+                        .contains("reads 61 instead of 60"));
+        assertThat(events).isEmpty();
+        assertThat(backend.look(from)).isEqualTo(61);
+        assertThat(backend.look(to)).isEqualTo(40);
+    }
+
+    @Test
     void transfer_to_the_same_account_is_refused_and_changes_nothing() {
         UUID account = UUID.randomUUID();
         FakePlayerPointsBackend backend = new FakePlayerPointsBackend();

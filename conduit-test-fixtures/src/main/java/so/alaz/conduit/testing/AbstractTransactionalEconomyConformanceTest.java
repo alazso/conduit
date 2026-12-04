@@ -6,9 +6,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.caller.CallerToken;
+import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.exception.IdempotencyMismatchException;
+import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
@@ -207,6 +209,70 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
     }
 
     @Test
+    void same_id_with_a_different_kind_is_a_mismatch() {
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "100.00");
+        UUID op = UUID.randomUUID();
+        int historyBefore = historyOf(uuid).size();
+
+        success(economy.depositIdempotent(uuid, money("10.00"), op).join());
+
+        assertThatThrownBy(() -> economy.withdrawIdempotent(uuid, money("10.00"), op).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCauseInstanceOf(IdempotencyMismatchException.class);
+        assertThat(balanceOf(uuid)).isEqualByComparingTo("110.00");
+        assertThat(historyOf(uuid)).hasSize(historyBefore + 1);
+    }
+
+    @Test
+    void same_id_with_a_different_counterparty_is_a_mismatch() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        UUID c = UUID.randomUUID();
+        fund(a, "100.00");
+        fund(b, "0.00");
+        fund(c, "0.00");
+        UUID op = UUID.randomUUID();
+
+        success(economy.transferIdempotent(a, b, money("25.00"), op).join());
+
+        assertThatThrownBy(() -> economy.transferIdempotent(a, c, money("25.00"), op).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCauseInstanceOf(IdempotencyMismatchException.class);
+        assertThat(balanceOf(a)).isEqualByComparingTo("75.00");
+        assertThat(balanceOf(b)).isEqualByComparingTo("25.00");
+        assertThat(balanceOf(c)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void same_id_in_a_different_currency_is_a_mismatch() {
+        Currency other = null;
+        if (economy instanceof MultiCurrencyEconomy multi) {
+            for (Currency supported : multi.supportedCurrencies()) {
+                if (!supported.id().equals(economy.defaultCurrency().id())) {
+                    other = supported;
+                    break;
+                }
+            }
+        }
+        assumeTrue(other != null, "the provider supports no currency besides its default");
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "0.00");
+        UUID op = UUID.randomUUID();
+        MutationRequest inOther = new MutationRequest(MutationRequest.Kind.DEPOSIT, uuid, null, money("10.00"),
+                other, op, null, null, Map.of(), CallerToken.ANONYMOUS);
+
+        success(economy.depositIdempotent(uuid, money("10.00"), op).join());
+
+        assertThatThrownBy(() -> economy.execute(inOther).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCauseInstanceOf(IdempotencyMismatchException.class);
+        assertThat(balanceOf(uuid)).isEqualByComparingTo("10.00");
+        assertThat(((MultiCurrencyEconomy) economy).getBalance(uuid, other).join().amount())
+                .isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
     void transferIdempotent_does_not_double_apply_on_replay() {
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
@@ -367,6 +433,28 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         assertThat(retried.operationId()).isEqualTo(op);
         assertThat(balanceOf(uuid)).isEqualByComparingTo("10.00");
         assertThat(historyOf(uuid)).filteredOn(entry -> entry.type() == TransactionType.WITHDRAWAL).hasSize(1);
+    }
+
+    @Test
+    void refused_id_can_be_reused_with_different_parameters() {
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "0.00");
+        UUID op = UUID.randomUUID();
+
+        EconomyResult refused = economy.withdrawIdempotent(uuid, money("10.00"), op).join();
+        assertThat(refused).isInstanceOf(EconomyResult.InsufficientFunds.class);
+
+        EconomyResult.Success deposited = success(economy.depositIdempotent(uuid, money("5.00"), op).join());
+
+        assertThat(deposited.replayed()).isFalse();
+        assertThat(deposited.operationId()).isEqualTo(op);
+        assertThat(balanceOf(uuid)).isEqualByComparingTo("5.00");
+        assertThat(economy.findOperation(op).join()).hasValueSatisfying(stored -> {
+            assertThat(stored.entries()).singleElement().satisfies(entry -> {
+                assertThat(entry.type()).isEqualTo(TransactionType.DEPOSIT);
+                assertThat(entry.amount()).isEqualByComparingTo("5.00");
+            });
+        });
     }
 
     // --- Concurrent submissions ---

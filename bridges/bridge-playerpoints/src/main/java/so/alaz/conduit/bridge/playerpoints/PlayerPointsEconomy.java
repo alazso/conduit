@@ -57,6 +57,13 @@ import java.util.function.Supplier;
  * the amount; otherwise a change made outside the bridge landed in between and
  * the bridge cannot state the recipient side.
  *
+ * <p>A listener of the PlayerPoints change event can change the amount that
+ * PlayerPoints applies, and a change made outside the bridge can land between
+ * the change and the read after it. A deposit, a withdrawal or the source side
+ * of a transfer whose balance read after the change is not the balance read
+ * before plus or minus the amount is {@link EconomyResult.Indeterminate}, and
+ * the bridge leaves the points as they are.
+ *
  * <p>Account existence follows the backend: with the live PlayerPoints API every
  * account exists implicitly (see {@link PlayerPointsBackendImpl}), so operations
  * against a never-seen UUID succeed rather than resolving to
@@ -200,6 +207,9 @@ public final class PlayerPointsEconomy implements Economy {
                 return mayHaveApplied("deposit for " + uuid, failure);
             }
             BigDecimal after = balanceOf(uuid);
+            if (after.compareTo(before.add(amount)) != 0) {
+                return changedAmount("deposit", uuid, after, before.add(amount));
+            }
             return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
         }));
     }
@@ -235,6 +245,9 @@ public final class PlayerPointsEconomy implements Economy {
                 return mayHaveApplied("withdrawal for " + uuid, failure);
             }
             BigDecimal after = balanceOf(uuid);
+            if (after.compareTo(before.subtract(amount)) != 0) {
+                return changedAmount("withdrawal", uuid, after, before.subtract(amount));
+            }
             return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
         }));
     }
@@ -305,6 +318,9 @@ public final class PlayerPointsEconomy implements Economy {
                 return refusedPay(transfer, from, to, fromBefore, toBefore);
             }
             BigDecimal fromAfter = balanceOf(from);
+            if (fromAfter.compareTo(fromBefore.subtract(amount)) != 0) {
+                return changedAmount("transfer", from, fromAfter, fromBefore.subtract(amount));
+            }
             BigDecimal toAfter = balanceOf(to);
             Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason);
             if (toAfter.compareTo(toBefore.add(amount)) != 0) {
@@ -354,6 +370,11 @@ public final class PlayerPointsEconomy implements Economy {
     private static EconomyResult overflow(BigDecimal amount) {
         return new EconomyResult.Rejected(OUT_OF_RANGE,
                 "PlayerPoints supports whole-number amounts up to " + Integer.MAX_VALUE + "; got " + amount.toPlainString());
+    }
+
+    private static EconomyResult changedAmount(String operation, UUID account, BigDecimal actual, BigDecimal expected) {
+        return new EconomyResult.Indeterminate(null, "PlayerPoints applied the " + operation + " but the balance of "
+                + account + " reads " + actual.toPlainString() + " instead of " + expected.toPlainString(), null);
     }
 
     private static EconomyResult mayHaveApplied(String operation, RuntimeException failure) {

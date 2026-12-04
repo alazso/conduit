@@ -3,6 +3,7 @@ package so.alaz.conduit.core.economy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import so.alaz.conduit.api.caller.CallerToken;
@@ -26,6 +27,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -159,6 +164,54 @@ class DispatcherOutcomeTest {
         dispatcher.deposit(alice, TEN).join();
 
         assertThat(published()).extracting(EconomyTransactionEvent::getTransaction).containsExactly(first, second);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("callerInterruptions")
+    void caller_that_ends_its_future_first_does_not_suppress_the_events(
+            String name, Consumer<CompletableFuture<EconomyResult>> interrupt) {
+
+        CompletableFuture<EconomyResult> answer = new CompletableFuture<>();
+        provider.answering(call -> answer);
+        Transaction deposited = entry(TransactionType.DEPOSIT, alice, null, Map.of());
+
+        CompletableFuture<EconomyResult> returned = dispatcher.deposit(alice, TEN);
+        interrupt.accept(returned);
+        answer.complete(success(alice, List.of(deposited), null));
+
+        assertThat(returned).isDone();
+        assertThat(published()).extracting(EconomyTransactionEvent::getTransaction).containsExactly(deposited);
+    }
+
+    static Stream<Arguments> callerInterruptions() {
+        return Stream.of(
+                Arguments.of("cancel", (Consumer<CompletableFuture<EconomyResult>>) future -> future.cancel(false)),
+                Arguments.of("orTimeout", (Consumer<CompletableFuture<EconomyResult>>) future -> {
+                    future.orTimeout(1, TimeUnit.MILLISECONDS);
+                    assertThatThrownBy(future::join).hasCauseInstanceOf(TimeoutException.class);
+                }),
+                Arguments.of("complete", (Consumer<CompletableFuture<EconomyResult>>) future ->
+                        future.complete(new EconomyResult.ProviderError("caller default", null))));
+    }
+
+    @Test
+    void returned_future_carries_the_provider_answer_and_a_mismatch_unchanged() {
+        CompletableFuture<EconomyResult> answer = new CompletableFuture<>();
+        provider.answering(call -> answer);
+        EconomyResult.Success committed = success(alice, List.of(entry(TransactionType.DEPOSIT, alice, null, Map.of())), null);
+
+        CompletableFuture<EconomyResult> returned = dispatcher.deposit(alice, TEN);
+        assertThat(returned).isNotDone();
+        answer.complete(committed);
+
+        assertThat(returned.join()).isSameAs(committed);
+
+        IdempotencyMismatchException mismatch = new IdempotencyMismatchException(UUID.randomUUID(), "parameters differ");
+        provider.answering(call -> CompletableFuture.failedFuture(mismatch));
+
+        assertThatThrownBy(() -> dispatcher.deposit(alice, TEN).get())
+                .isInstanceOf(ExecutionException.class)
+                .hasCause(mismatch);
     }
 
     @Test

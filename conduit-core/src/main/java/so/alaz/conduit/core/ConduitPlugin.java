@@ -116,6 +116,8 @@ public final class ConduitPlugin extends JavaPlugin {
     private void applyProviderOverride() {
         String override = getConfig().getString("economy.provider-override", "").trim();
         registry.setEconomyProviderOverride(override.isEmpty() ? null : override);
+        // A global task scheduled during startup runs on the first server tick, after every plugin has enabled.
+        scheduler.runGlobal(registry::armOverrideWarning);
         if (!override.isEmpty()) {
             getComponentLogger().info(Component.text("Economy provider override active: '", NamedTextColor.AQUA)
                     .append(Component.text(override, NamedTextColor.WHITE))

@@ -19,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -147,6 +148,106 @@ class EssentialsXEconomyIntegrityTest {
         assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
         assertThat(backend.balance(from)).isEqualByComparingTo("100.00");
         assertThat(backend.balance(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void recipient_read_failure_after_the_debit_writes_the_debit_back() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        AtomicInteger recipientReads = new AtomicInteger();
+        // The read of the recipient made after the debit is written fails.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public @NotNull BigDecimal balance(@NotNull UUID uuid) {
+                if (uuid.equals(to) && recipientReads.incrementAndGet() == 2) {
+                    throw new EssentialsBackendException("simulated recipient read failure", null);
+                }
+                return super.balance(uuid);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, TEN).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class, error -> {
+            assertThat(error.message()).contains("could not read the balance of " + to).contains("written back");
+            assertThat(error.cause()).hasMessage("simulated recipient read failure");
+        });
+        assertThat(backend.stored(from)).isEqualByComparingTo("100.00");
+        assertThat(backend.stored(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void restore_that_a_listener_changed_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        AtomicBoolean taxIncreases = new AtomicBoolean();
+        // A listener lowers every increase of the source by 1.00; the credit is refused before writing.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                if (uuid.equals(to)) {
+                    throw new EssentialsAccountMissingException("simulated missing user", null);
+                }
+                if (uuid.equals(from) && taxIncreases.get() && balance.compareTo(stored(from)) > 0) {
+                    super.setBalance(uuid, balance.subtract(new BigDecimal("1.00")));
+                    return;
+                }
+                super.setBalance(uuid, balance);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+        taxIncreases.set(true);
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, TEN).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, indeterminate ->
+                assertThat(indeterminate.message()).contains("restored balance of " + from)
+                        .contains("reads 99.00 instead of 100.00"));
+        assertThat(backend.stored(from)).isEqualByComparingTo("99.00");
+        assertThat(backend.stored(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void restore_that_cannot_be_read_back_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        AtomicInteger sourceReads = new AtomicInteger();
+        // The credit is refused before writing; the read of the restored source balance fails.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                if (uuid.equals(to)) {
+                    throw new EssentialsBackendException("simulated credit failure", null);
+                }
+                super.setBalance(uuid, balance);
+            }
+
+            @Override
+            public @NotNull BigDecimal balance(@NotNull UUID uuid) {
+                if (uuid.equals(from) && sourceReads.incrementAndGet() == 3) {
+                    throw new EssentialsBackendException("simulated read failure", null);
+                }
+                return super.balance(uuid);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, TEN).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, indeterminate ->
+                assertThat(indeterminate.message()).contains("restored balance of " + from)
+                        .contains("could not be read back"));
+        assertThat(backend.stored(from)).isEqualByComparingTo("100.00");
     }
 
     @Test

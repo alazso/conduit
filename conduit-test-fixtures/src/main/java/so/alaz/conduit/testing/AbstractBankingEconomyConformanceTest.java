@@ -8,6 +8,7 @@ import so.alaz.conduit.api.model.AccountPermission;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -128,6 +129,8 @@ public abstract class AbstractBankingEconomyConformanceTest {
     @Test
     void deleting_a_nonexistent_bank_does_not_throw() {
         EconomyResult result = economy.deleteBank("ghost").join();
-        assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Rejected.class, rejected ->
+                assertThat(rejected.code()).as("code of the refusal to delete a bank that does not exist")
+                        .isNotNull().startsWith(economy.getName().toLowerCase(Locale.ROOT) + ":"));
     }
 }

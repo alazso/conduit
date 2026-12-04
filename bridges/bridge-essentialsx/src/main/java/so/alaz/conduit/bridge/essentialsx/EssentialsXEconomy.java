@@ -68,23 +68,23 @@ import java.util.function.Supplier;
  * <p>A listener of the EssentialsX balance event can change the balance that
  * EssentialsX writes, so the bridge reads every balance back after it writes
  * it. A balance change whose balance cannot be read back, and a deposit, a
- * withdrawal or a leg of a transfer whose balance reads back other than
- * requested, is {@link EconomyResult.Indeterminate}, and the bridge leaves the
- * balances as they are. A {@code set} reports the balance it reads back. The
- * balances and the entries of a {@link EconomyResult.Success} are the ones read
- * back.
+ * withdrawal, a leg of a transfer or a debit written back whose balance reads
+ * back other than requested, is {@link EconomyResult.Indeterminate}, and the
+ * bridge leaves the balances as they are. A {@code set} reports the balance it
+ * reads back. The balances and the entries of a {@link EconomyResult.Success}
+ * are the ones read back.
  *
- * <p>A transfer is compensated, not atomic: the bridge writes the debit, then
- * the credit, and writes the debit back when the credit fails without having
- * been written. A transfer whose debit was written back is
- * {@link EconomyResult.ProviderError}, or {@code AccountNotFound} when the host
- * has no user for the recipient. A transfer whose credit may have been
- * written, or whose debit could not be written back, is
- * {@link EconomyResult.Indeterminate}, and the bridge then leaves the balances
- * as they are. The recipient's balance is read after the debit is written. A
- * completed transfer returns the {@code TRANSFER_OUT} and the
- * {@code TRANSFER_IN} entry, with the balances read under the locks of both
- * accounts.
+ * <p>A transfer is compensated, not atomic: the bridge writes the debit, reads
+ * the recipient's balance, then writes the credit. It writes the debit back
+ * when the recipient's balance cannot be read, and when the credit fails
+ * without having been written. A transfer whose debit was written back and
+ * reads back as before is {@link EconomyResult.ProviderError}, or
+ * {@code AccountNotFound} when the host has no user for the recipient. A
+ * transfer whose credit may have been written, or whose debit could not be
+ * written back, is {@link EconomyResult.Indeterminate}, and the bridge then
+ * leaves the balances as they are. A completed transfer returns the
+ * {@code TRANSFER_OUT} and the {@code TRANSFER_IN} entry, with the balances
+ * read under the locks of both accounts.
  *
  * <p>A balance change that the write executor refuses because the bridge is
  * shutting down is {@link EconomyResult.Rejected} with
@@ -346,9 +346,8 @@ public final class EssentialsXEconomy implements Economy {
         try {
             toBefore = backend.balance(to);
         } catch (RuntimeException readFailure) {
-            return new EconomyResult.Indeterminate(null, "EssentialsX wrote the transfer debit from " + from
-                    + " but the balance of " + to + " could not be read; the debit of " + amount
-                    + " was kept and nothing was credited: " + readFailure.getMessage(), readFailure);
+            return restoreDebit(from, to, amount, fromBefore,
+                    "EssentialsX could not read the balance of " + to + " for the transfer credit", readFailure);
         }
         try {
             backend.setBalance(to, toBefore.add(amount));
@@ -407,19 +406,35 @@ public final class EssentialsXEconomy implements Economy {
                 return kept(credit, from, amount, creditFailure);
             }
         }
+        return restoreDebit(from, to, amount, fromBefore, "EssentialsX failed the " + credit, creditFailure);
+    }
+
+    /**
+     * Writes back the debit of a transfer whose credit was not written, and
+     * reads the source balance back. A restored balance that reads as it was
+     * before the transfer is {@link EconomyResult.AccountNotFound} when the
+     * host has no user for the recipient, otherwise
+     * {@link EconomyResult.ProviderError}. A write-back that fails, and a
+     * restored balance that cannot be read back or reads otherwise, is
+     * {@link EconomyResult.Indeterminate}.
+     *
+     * @param failed  what failed, for the message
+     * @param failure the failure of the credit or of the recipient read
+     */
+    private EconomyResult restoreDebit(UUID from, UUID to, BigDecimal amount, BigDecimal fromBefore,
+                                       String failed, RuntimeException failure) {
         try {
             backend.setBalance(from, fromBefore);
         } catch (RuntimeException restoreFailure) {
-            creditFailure.addSuppressed(restoreFailure);
-            return new EconomyResult.Indeterminate(null, "EssentialsX failed the " + credit
-                    + " and writing back the debit from " + from + " failed too; " + from
-                    + " may be short by " + amount + ": " + creditFailure.getMessage(), creditFailure);
+            failure.addSuppressed(restoreFailure);
+            return new EconomyResult.Indeterminate(null, failed + " and writing back the debit from " + from
+                    + " failed too; " + from + " may be short by " + amount + ": " + failure.getMessage(), failure);
         }
-        if (creditFailure instanceof EssentialsAccountMissingException) {
-            return new EconomyResult.AccountNotFound(to);
-        }
-        return new EconomyResult.ProviderError("EssentialsX failed the " + credit + "; the debit from " + from
-                + " was written back: " + creditFailure.getMessage(), creditFailure);
+        return readBack(from, fromBefore, "restored balance of " + from + " after the failed credit to " + to,
+                _ -> failure instanceof EssentialsAccountMissingException
+                        ? new EconomyResult.AccountNotFound(to)
+                        : new EconomyResult.ProviderError(failed + "; the debit from " + from
+                                + " was written back: " + failure.getMessage(), failure));
     }
 
     private static EconomyResult kept(String credit, UUID from, BigDecimal amount, RuntimeException creditFailure) {

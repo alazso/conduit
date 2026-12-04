@@ -24,6 +24,7 @@ import so.alaz.conduit.testing.MockEconomy;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -179,6 +180,22 @@ class BankMutationTest {
                         unknown -> assertThat(unknown.operationId()).isNull()));
         assertThat(calls).hasValue(2);
         assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    }
+
+    @Test
+    void cancelled_bank_future_does_not_suppress_the_event_of_a_later_Success() {
+        CompletableFuture<EconomyResult> answer = new CompletableFuture<>();
+        EconomyDispatcher pending = new EconomyDispatcher(scripted(() -> answer), interceptors, events);
+        Transaction deposited = new Transaction(UUID.randomUUID(), TransactionType.BANK_DEPOSIT, null, ALICE,
+                backing.defaultCurrency(), FIFTY, BigDecimal.ZERO, FIFTY, null, Map.of(), Instant.now());
+
+        CompletableFuture<EconomyResult> returned = pending.bankDeposit("vault", ALICE, FIFTY);
+        returned.cancel(false);
+        answer.complete(new EconomyResult.Success(ALICE, backing.defaultCurrency(), FIFTY, deposited));
+
+        assertThat(returned).isCancelled();
+        assertThat(events.ofType(EconomyTransactionEvent.class)).singleElement()
+                .satisfies(event -> assertThat(event.getTransaction().id()).isEqualTo(deposited.id()));
     }
 
     @Test

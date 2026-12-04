@@ -113,6 +113,12 @@ import java.util.logging.Logger;
  * entry has none; ids, amounts and balances are the provider's. A failed
  * publication is logged and never changes the result.
  *
+ * <p>Events are published from a stage of the provider's future that the
+ * caller never receives. A mutation, bank mutation or lifecycle call returns a
+ * {@link CompletableFuture#copy() copy} of that stage, so a caller that
+ * completes, cancels or times out the returned future does not stop the events
+ * of the provider's answer.
+ *
  * <p>{@link #bankDeposit} and {@link #bankWithdraw} carry no request. Metadata
  * bound through {@link TransactionContext} that holds the reserved key
  * {@link Transaction#NATIVE_TYPE_KEY} throws {@link IllegalArgumentException},
@@ -289,7 +295,7 @@ public final class EconomyDispatcher implements
                 publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
             return result;
-        });
+        }).copy();
     }
 
     private boolean successReportsCreation() {
@@ -306,7 +312,7 @@ public final class EconomyDispatcher implements
                 publish(new EconomyAccountEvent(uuid, AccountEventType.DELETED));
             }
             return result;
-        });
+        }).copy();
     }
 
     @Override
@@ -319,7 +325,7 @@ public final class EconomyDispatcher implements
                 publish(new EconomyAccountEvent(uuid, AccountEventType.RENAMED));
             }
             return result;
-        });
+        }).copy();
     }
 
     // --- Single entry point ---
@@ -602,7 +608,8 @@ public final class EconomyDispatcher implements
             return vetoed(request);
         }
         return Outcomes.normalise(() -> delegate.execute(request), request.operationId())
-                .thenApply(result -> publishEntries(result, request.caller(), request.reason(), request.metadata()));
+                .thenApply(result -> publishEntries(result, request.caller(), request.reason(), request.metadata()))
+                .copy();
     }
 
     private @Nullable Currency resolve(Currency requested) {
@@ -668,7 +675,8 @@ public final class EconomyDispatcher implements
             return vetoed();
         }
         return Outcomes.normalise(() -> op.apply(amount), null)
-                .thenApply(result -> publishEntries(result, caller, null, metadata));
+                .thenApply(result -> publishEntries(result, caller, null, metadata))
+                .copy();
     }
 
     private <T> CompletableFuture<T> read(Supplier<CompletableFuture<T>> call) {
