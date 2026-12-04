@@ -1,3 +1,9 @@
+import org.gradle.api.artifacts.component.ComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import java.util.zip.ZipFile
+
 plugins {
     java
     jacoco
@@ -107,6 +113,68 @@ configure(subprojects.filter { it.childProjects.isEmpty() }) {
                 }
             }
         }
+    }
+}
+
+// Bridges and examples resolve the Conduit API from the Conduit plugin at
+// runtime. The build fails when the plugin jar of one of them contains API or
+// fixture classes, or when its runtime classpath holds conduit-api or
+// conduit-test-fixtures.
+configure(subprojects.filter {
+    it.childProjects.isEmpty() && (it.path.startsWith(":bridges:") || it.path.startsWith(":examples:"))
+}) {
+    val verifyNoBundledConduitApi = tasks.register("verifyNoBundledConduitApi") {
+        description = "Fails when the plugin jar contains entries under so/alaz/conduit/api/ or " +
+            "so/alaz/conduit/testing/, or when the runtime classpath holds conduit-api or conduit-test-fixtures."
+        group = "verification"
+        val archiveTask = if ("shadowJar" in project.tasks.names) "shadowJar" else "jar"
+        val archive = project.tasks.named<Jar>(archiveTask).flatMap { it.archiveFile }
+        val runtime = project.configurations.named("runtimeClasspath")
+            .flatMap { it.incoming.resolutionResult.rootComponent }
+        inputs.file(archive)
+        doLast {
+            val jar = archive.get().asFile
+            val bundled = ZipFile(jar).use { zip ->
+                zip.entries().asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("so/alaz/conduit/api/") || it.startsWith("so/alaz/conduit/testing/") }
+                    .toList()
+            }
+            if (bundled.isNotEmpty()) {
+                throw GradleException(
+                    "${jar.name} bundles ${bundled.size} Conduit API or fixture entries, for example " +
+                        "${bundled.take(3)}; depend on conduit-api with compileOnly"
+                )
+            }
+
+            val conduitModules = setOf("conduit-api", "conduit-test-fixtures")
+            val seen = mutableSetOf<ComponentIdentifier>()
+            val pending = ArrayDeque(listOf(runtime.get()))
+            while (pending.isNotEmpty()) {
+                val component = pending.removeFirst()
+                if (seen.add(component.id)) {
+                    component.dependencies
+                        .filterIsInstance<ResolvedDependencyResult>()
+                        .forEach { pending.addLast(it.selected) }
+                }
+            }
+            val onRuntime = seen.filter { id ->
+                when (id) {
+                    is ProjectComponentIdentifier -> id.projectPath.removePrefix(":") in conduitModules
+                    is ModuleComponentIdentifier -> id.group == "so.alaz.conduit" && id.module in conduitModules
+                    else -> false
+                }
+            }
+            if (onRuntime.isNotEmpty()) {
+                throw GradleException(
+                    "The runtime classpath holds ${onRuntime.map { it.displayName }}; " +
+                        "depend on conduit-api with compileOnly"
+                )
+            }
+        }
+    }
+    tasks.named("check") {
+        dependsOn(verifyNoBundledConduitApi)
     }
 }
 
