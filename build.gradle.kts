@@ -1,6 +1,7 @@
 import org.gradle.api.artifacts.component.ComponentIdentifier
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import java.util.zip.ZipFile
 
@@ -15,6 +16,7 @@ val junitVersion = "5.11.3"
 val assertjVersion = "3.26.3"
 val faststatsVersion = "0.23.0"
 val playerPointsVersion = "3.3.3"
+val taffyTestVersion = "0.4.19"
 
 // Expose shared versions to subprojects via extra properties.
 extra["paperApiVersion"] = paperApiVersion
@@ -23,6 +25,7 @@ extra["junitVersion"] = junitVersion
 extra["assertjVersion"] = assertjVersion
 extra["faststatsVersion"] = faststatsVersion
 extra["playerPointsVersion"] = playerPointsVersion
+extra["taffyTestVersion"] = taffyTestVersion
 
 allprojects {
     group = rootProject.group
@@ -88,6 +91,79 @@ configure(subprojects.filter { it.childProjects.isEmpty() }) {
         from(rootProject.file("LICENSE")) {
             into("META-INF")
         }
+    }
+
+    // Each project checks only its own configurations. Taffy (taffy-test) is
+    // allowed in test scope only, and never on the classpaths or in the POM of
+    // the published libraries; no configuration may resolve Vault.
+    val publishedLibrary = path == ":conduit-api" || path == ":conduit-test-fixtures"
+    val verifyDependencyBoundaries = tasks.register("verifyDependencyBoundaries") {
+        description = "Fails when a published library resolves or names Taffy or conduit-core, when a " +
+            "runtime classpath holds Taffy, or when any classpath holds Vault."
+        group = "verification"
+        fun rootOf(name: String) = project.configurations.named(name).flatMap { it.incoming.resolutionResult.rootComponent }
+        val compile = rootOf("compileClasspath")
+        val runtime = rootOf("runtimeClasspath")
+        val testCompile = rootOf("testCompileClasspath")
+        val testRuntime = rootOf("testRuntimeClasspath")
+        val pom = if (publishedLibrary) {
+            project.files(project.tasks.named("generatePomFileForLibraryPublication"))
+        } else {
+            project.files()
+        }
+        inputs.files(pom)
+        val projectPath = project.path
+        val checksLibrary = publishedLibrary
+        doLast {
+            fun componentsOf(root: ResolvedComponentResult): Set<ComponentIdentifier> {
+                val seen = mutableSetOf<ComponentIdentifier>()
+                val pending = ArrayDeque(listOf(root))
+                while (pending.isNotEmpty()) {
+                    val component = pending.removeFirst()
+                    if (seen.add(component.id)) {
+                        component.dependencies
+                            .filterIsInstance<ResolvedDependencyResult>()
+                            .forEach { pending.addLast(it.selected) }
+                    }
+                }
+                return seen
+            }
+            fun isTaffy(id: ComponentIdentifier) = id is ModuleComponentIdentifier && id.group == "so.alaz.taffy"
+            fun isVault(id: ComponentIdentifier) = id is ModuleComponentIdentifier &&
+                (id.group.equals("net.milkbowl", ignoreCase = true) ||
+                    id.group.equals("com.github.MilkBowl", ignoreCase = true))
+            fun isCore(id: ComponentIdentifier) = id is ProjectComponentIdentifier && id.projectPath == ":conduit-core"
+
+            val resolved = linkedMapOf(
+                "compileClasspath" to componentsOf(compile.get()),
+                "runtimeClasspath" to componentsOf(runtime.get()),
+                "testCompileClasspath" to componentsOf(testCompile.get()),
+                "testRuntimeClasspath" to componentsOf(testRuntime.get()),
+            )
+            val problems = mutableListOf<String>()
+            resolved.forEach { (configuration, ids) ->
+                ids.filter(::isVault).forEach { problems += "$configuration holds the Vault module ${it.displayName}" }
+            }
+            val noTaffy = if (checksLibrary) listOf("compileClasspath", "runtimeClasspath") else listOf("runtimeClasspath")
+            noTaffy.forEach { configuration ->
+                resolved.getValue(configuration).filter(::isTaffy)
+                    .forEach { problems += "$configuration holds the Taffy module ${it.displayName}" }
+            }
+            if (checksLibrary) {
+                listOf("compileClasspath", "runtimeClasspath").forEach { configuration ->
+                    resolved.getValue(configuration).filter(::isCore)
+                        .forEach { problems += "$configuration holds ${it.displayName}" }
+                }
+                pom.files.filter { it.readText().contains("so.alaz.taffy") }
+                    .forEach { problems += "the published POM ${it.name} names so.alaz.taffy" }
+            }
+            if (problems.isNotEmpty()) {
+                throw GradleException("Dependency boundaries of $projectPath violated: ${problems.joinToString("; ")}")
+            }
+        }
+    }
+    tasks.named("check") {
+        dependsOn(verifyDependencyBoundaries)
     }
 
     plugins.withId("maven-publish") {

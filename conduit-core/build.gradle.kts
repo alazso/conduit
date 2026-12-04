@@ -6,6 +6,7 @@ val paperApiVersion: String by rootProject.extra
 val junitVersion: String by rootProject.extra
 val assertjVersion: String by rootProject.extra
 val faststatsVersion: String by rootProject.extra
+val taffyTestVersion: String by rootProject.extra
 
 description = "Conduit runtime — provider registry, dispatch, events, commands, ops."
 
@@ -24,6 +25,7 @@ dependencies {
     testImplementation(project(":conduit-test-fixtures"))
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("org.assertj:assertj-core:$assertjVersion")
+    testImplementation("so.alaz.taffy:taffy-test:$taffyTestVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

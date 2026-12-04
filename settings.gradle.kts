@@ -14,6 +14,10 @@ dependencyResolutionManagement {
         maven("https://repo.essentialsx.net/releases/") { name = "essentialsx" }
         maven("https://repo.faststats.dev/releases") { name = "faststats" }
         maven("https://repo.rosewooddev.io/repository/public/") { name = "rosewood" }
+        maven("https://repo.alaz.so/releases") {
+            name = "alazso"
+            content { includeGroup("so.alaz.taffy") }
+        }
     }
 }
 
