@@ -42,8 +42,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code template:balance_not_zero}. The store keeps no display name, so
  * {@link #renameAccount(UUID, String)} answers {@link EconomyResult.Unsupported}.
  *
- * <p>Safe for concurrent callers: every operation that reads and then writes a
- * balance runs under one monitor.
+ * <p>Safe for concurrent callers: every operation that changes a balance or an
+ * account record runs while holding the monitor of this instance, so no change
+ * can land between the read and the write of another.
  */
 public final class TemplateEconomy implements Economy {
 
