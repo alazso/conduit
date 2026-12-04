@@ -17,6 +17,7 @@ import so.alaz.conduit.api.event.ProviderUnregisterEvent;
 import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.registry.ProviderInfo;
 import so.alaz.conduit.api.registry.ProviderRegistry;
+import so.alaz.conduit.core.economy.ContractVersions;
 import so.alaz.conduit.core.economy.DispatchInvocationHandler;
 import so.alaz.conduit.core.events.EventPublisher;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
@@ -497,38 +498,11 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private static void requireCompatibleApiVersion(Economy economy) {
         String required = economy.requiredApiVersion();
         String runtime = Conduit.runtimeApiVersion();
-        if (!apiVersionSatisfied(required, runtime)) {
+        if (!ContractVersions.satisfied(required, runtime)) {
             throw new IllegalArgumentException(
                     "Economy provider '" + economy.getName() + "' requires Conduit API " + required
                             + " but this runtime provides " + runtime
                             + "; refusing to register an incompatible provider.");
-        }
-    }
-
-    /**
-     * @param required the provider's required version, {@code major.minor} with
-     *                 an optional patch component that is ignored
-     * @param runtime  the runtime's version, {@code major.minor}
-     * @return {@code true} if {@code required} is not newer than {@code runtime}
-     *         by major and minor
-     */
-    static boolean apiVersionSatisfied(String required, String runtime) {
-        int[] req = parseMajorMinor(required);
-        int[] cur = parseMajorMinor(runtime);
-        if (req[0] != cur[0]) {
-            return req[0] < cur[0];
-        }
-        return req[1] <= cur[1];
-    }
-
-    private static int[] parseMajorMinor(String version) {
-        String[] parts = version.trim().split("\\.");
-        try {
-            int major = parts.length > 0 && !parts[0].isEmpty() ? Integer.parseInt(parts[0]) : 0;
-            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
-            return new int[]{major, minor};
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Unparseable API version: " + version, e);
         }
     }
 

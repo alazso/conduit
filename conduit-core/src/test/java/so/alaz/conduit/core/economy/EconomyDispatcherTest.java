@@ -22,6 +22,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 
@@ -32,6 +38,7 @@ import org.bukkit.plugin.ServicePriority;
 class EconomyDispatcherTest {
 
     private static final Set<String> MUTATIONS = Set.of("deposit", "withdraw", "set", "transfer", "execute");
+    private static final long TIMEOUT_SECONDS = 10;
 
     private final UUID alice = UUID.randomUUID();
 
@@ -233,6 +240,58 @@ class EconomyDispatcherTest {
         List<EconomyAccountEvent> published = events.ofType(EconomyAccountEvent.class);
         assertThat(published).hasSize(1);
         assertThat(published.get(0).getType()).isEqualTo(AccountEventType.CREATED);
+    }
+
+    @Test
+    void concurrent_createAccount_calls_publish_CREATED_once_per_creation() throws Exception {
+        Set<UUID> records = ConcurrentHashMap.newKeySet();
+        CyclicBarrier bothInside = new CyclicBarrier(2);
+        Economy racing = forwarding((method, args) -> {
+            if (!method.getName().equals("createAccount")) {
+                return NOT_HANDLED;
+            }
+            UUID uuid = (UUID) args[0];
+            try {
+                bothInside.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (Exception notOverlapped) {
+                throw new AssertionError("the two createAccount calls did not overlap", notOverlapped);
+            }
+            return CompletableFuture.completedFuture(records.add(uuid)
+                    ? new EconomyResult.Success(uuid, backing.defaultCurrency(), BigDecimal.ZERO, null)
+                    : new EconomyResult.Rejected("mockeconomy:account_exists", "exists"));
+        });
+        EconomyDispatcher guarded = new EconomyDispatcher(racing, interceptors, events);
+        UUID bob = UUID.randomUUID();
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        List<EconomyResult> results;
+        try {
+            Future<EconomyResult> first = callers.submit(() -> guarded.createAccount(bob).join());
+            Future<EconomyResult> second = callers.submit(() -> guarded.createAccount(bob).join());
+            results = List.of(first.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), second.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        } finally {
+            callers.shutdownNow();
+        }
+
+        assertThat(results).filteredOn(EconomyResult::isSuccess).hasSize(1);
+        assertThat(results).filteredOn(EconomyResult.Rejected.class::isInstance).hasSize(1);
+        assertThat(events.ofType(EconomyAccountEvent.class)).singleElement().satisfies(event -> {
+            assertThat(event.getType()).isEqualTo(AccountEventType.CREATED);
+            assertThat(event.getUuid()).isEqualTo(bob);
+        });
+    }
+
+    @Test
+    void createAccount_Success_of_a_contract_1_0_provider_publishes_no_account_event() {
+        Economy legacy = forwarding((method, args) ->
+                method.getName().equals("requiredApiVersion") ? "1.0" : NOT_HANDLED);
+        EconomyDispatcher guarded = new EconomyDispatcher(legacy, interceptors, events);
+        UUID bob = UUID.randomUUID();
+
+        assertThat(guarded.createAccount(bob).join()).isInstanceOf(EconomyResult.Success.class);
+        assertThat(guarded.deleteAccount(bob).join()).isInstanceOf(EconomyResult.Success.class);
+
+        assertThat(events.ofType(EconomyAccountEvent.class)).singleElement()
+                .satisfies(event -> assertThat(event.getType()).isEqualTo(AccountEventType.DELETED));
     }
 
     @Test

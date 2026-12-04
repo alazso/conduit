@@ -12,6 +12,7 @@ import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.result.EconomyResult;
+import so.alaz.conduit.core.economy.ContractVersions;
 import so.alaz.conduit.core.economy.DispatchInvocationHandler;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.LogCapture;
@@ -166,10 +167,10 @@ class ProviderRegistryEconomyTest {
 
     @Test
     void gate_refuses_1_1_on_a_1_0_runtime() {
-        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.1", "1.0")).isFalse();
-        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.0", "1.0")).isTrue();
-        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.0.0", "1.1")).isTrue();
-        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.1", "2.0")).isTrue();
+        assertThat(ContractVersions.satisfied("1.1", "1.0")).isFalse();
+        assertThat(ContractVersions.satisfied("1.0", "1.0")).isTrue();
+        assertThat(ContractVersions.satisfied("1.0.0", "1.1")).isTrue();
+        assertThat(ContractVersions.satisfied("1.1", "2.0")).isTrue();
     }
 
     @Test

@@ -75,6 +75,17 @@ public abstract class AbstractEconomyProvider implements Economy {
         return defaultCurrency;
     }
 
+    /**
+     * A subclass implements {@link #execute(MutationRequest)}, so it requires
+     * contract 1.1.
+     *
+     * @return {@code "1.1"}
+     */
+    @Override
+    public @NotNull String requiredApiVersion() {
+        return "1.1";
+    }
+
     @Override
     public @NotNull Set<Capability> capabilities() {
         return capabilities;

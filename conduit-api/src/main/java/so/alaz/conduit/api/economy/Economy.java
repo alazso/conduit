@@ -113,6 +113,11 @@ public interface Economy extends Capable {
      * {@link EconomyResult.Unsupported}. Re-creating a deleted account never
      * grants the opening balance a second time.
      *
+     * <p>These rules bind a provider whose {@link #requiredApiVersion()} is
+     * {@code 1.1} or later. Contract 1.0 let a provider answer {@code Success}
+     * for a record that already existed, so the dispatch layer publishes no
+     * {@code CREATED} event for a provider that declares {@code 1.0}.
+     *
      * <p>A lifecycle {@code Success} (from this method, {@link #deleteAccount}
      * or {@link #renameAccount}) has one shape: {@code account} is the UUID,
      * {@code currency} is {@link #defaultCurrency()}, {@code newBalance} is the

@@ -200,4 +200,10 @@ class AbstractEconomyProviderTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(provider.requests).isEmpty();
     }
+
+    @Test
+    void subclass_requires_contract_1_1() {
+        assertThat(new Native().requiredApiVersion()).isEqualTo("1.1");
+        assertThat(new NativeMulti().requiredApiVersion()).isEqualTo("1.1");
+    }
 }

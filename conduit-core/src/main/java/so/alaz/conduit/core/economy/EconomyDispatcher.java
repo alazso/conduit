@@ -125,9 +125,12 @@ import java.util.logging.Logger;
  * <p>{@link #createAccount}, {@link #deleteAccount} and {@link #renameAccount}
  * publish one {@link EconomyAccountEvent} ({@code CREATED}, {@code DELETED},
  * {@code RENAMED}) exactly when the provider answers
- * {@link EconomyResult.Success}, and none for any other answer. The dispatcher
- * reads no account state to decide it. An account that a provider creates on
- * a first credit or a first set gets no account event.
+ * {@link EconomyResult.Success}, and none for any other answer. {@code CREATED}
+ * is published only for a provider whose {@link Economy#requiredApiVersion()}
+ * is {@code 1.1} or later, because a {@code createAccount} {@code Success}
+ * reports a creation from contract 1.1 on. The dispatcher reads no account
+ * state to decide it. An account that a provider creates on a first credit or a
+ * first set gets no account event.
  *
  * <p>A retired dispatcher (see {@link #retire()}) fails every read with
  * {@link ProviderNotFoundException} and answers every mutation and lifecycle
@@ -148,6 +151,7 @@ public final class EconomyDispatcher implements
         MultiCurrencyEconomy, TransactionalEconomy, BankingEconomy, LeaderboardEconomy {
 
     private static final String RETIRED_MESSAGE = "The provider behind this handle is no longer registered";
+    private static final String CREATION_ANSWER_VERSION = "1.1";
 
     private final Economy delegate;
     private final InterceptorBus interceptors;
@@ -278,11 +282,15 @@ public final class EconomyDispatcher implements
             return retiredResult();
         }
         return delegate.createAccount(uuid).thenApply(result -> {
-            if (result.isSuccess()) {
+            if (result.isSuccess() && successReportsCreation()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
             return result;
         });
+    }
+
+    private boolean successReportsCreation() {
+        return ContractVersions.satisfied(CREATION_ANSWER_VERSION, delegate.requiredApiVersion());
     }
 
     @Override
