@@ -57,7 +57,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * marked {@link EconomyResult.Success#replayed() replayed}; one with different
  * parameters completes exceptionally with {@link IdempotencyMismatchException}.
  * Only a success is recorded. {@link #findOperation(UUID)} returns the recorded
- * success. A keyed transfer returns both entries and a keyed set returns its
+ * success; {@link #failNextLookup()} makes the next lookup fail. A keyed
+ * transfer returns both entries and a keyed set returns its
  * {@link TransactionType#ADMIN_SET} entry. The record is kept in memory
  * through {@link IdempotencyStore} and is lost with the instance.
  *
@@ -119,6 +120,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     private final IdempotencyStore idempotency = new IdempotencyStore();
     private final Map<String, Bank> banks = new ConcurrentHashMap<>();
     private boolean failBetweenLegs;
+    private boolean lookupFails;
 
     private MockEconomy(Builder builder) {
         super(builder.name, builder.defaultCurrency, builder.capabilities);
@@ -355,7 +357,20 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     @Override
     public synchronized @NotNull CompletableFuture<Optional<EconomyResult.Success>> findOperation(@NotNull UUID operationId) {
+        if (lookupFails) {
+            lookupFails = false;
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Injected lookup failure for operation " + operationId));
+        }
         return done(idempotency.find(operationId));
+    }
+
+    /**
+     * Make the next {@link #findOperation(UUID)} complete exceptionally with an
+     * {@link IllegalStateException}, whatever the id.
+     */
+    public synchronized void failNextLookup() {
+        lookupFails = true;
     }
 
     // --- Banking ---
