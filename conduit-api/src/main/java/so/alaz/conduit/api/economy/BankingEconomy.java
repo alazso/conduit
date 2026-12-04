@@ -21,7 +21,17 @@ import java.util.concurrent.CompletableFuture;
  * and banks — backend identity is structural.
  * {@code registry.getProvider(BankingEconomy.class)} returning empty is the
  * signal that the active economy does not support banks.
+ *
+ * <p>Bank mutations carry a weaker policy guarantee than the mutations of
+ * {@link Economy}. {@link #bankDeposit} and {@link #bankWithdraw} are not
+ * expressed as a {@link MutationRequest}: they carry no operation id, no actor,
+ * no metadata of their own and no counterparty, and the request rules do not
+ * apply to them. On a handle, each call still runs through the interceptors
+ * with one context whose {@code request} is null, a retired handle answers
+ * {@code Rejected(provider_retired)}, the amount is validated against the
+ * default currency, and one event is published per entry of a fresh success.
  */
+@ApiStatus.Experimental
 @ApiStatus.AvailableSince("1.0.0")
 public interface BankingEconomy extends Economy {
 

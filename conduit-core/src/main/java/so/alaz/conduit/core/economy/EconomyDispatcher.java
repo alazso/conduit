@@ -39,6 +39,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -87,6 +88,15 @@ import java.util.logging.Logger;
  * reason only when the entry has none, and the request's metadata only when the
  * entry has none; ids, amounts and balances are the provider's. A failed
  * publication is logged and never changes the result.
+ *
+ * <p>{@link #bankDeposit} and {@link #bankWithdraw} carry no request. A retired
+ * handle answers {@code Rejected(provider_retired)}; the amount is validated
+ * against the provider's default currency; the interceptors run with one context
+ * whose target is the depositor or withdrawer and whose request is null; the
+ * provider is called on the submitting thread; the outcome is normalised with no
+ * operation id; and one event is published per entry of a fresh success, its
+ * copy taking the {@link TransactionContext} metadata only when the entry has
+ * none and no reason.
  *
  * <p>The dispatcher implements <em>every</em> Conduit economy interface
  * ({@link MultiCurrencyEconomy}, {@link TransactionalEconomy},
@@ -378,18 +388,16 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return bankMutate(depositor, checked, defaultCurrency(), TransactionType.BANK_DEPOSIT, null,
-                () -> banking.bankDeposit(name, depositor, checked));
+        return bankMutate(depositor, amount, TransactionType.BANK_DEPOSIT,
+                checked -> banking.bankDeposit(name, depositor, checked));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return bankMutate(withdrawer, checked, defaultCurrency(), TransactionType.BANK_WITHDRAWAL, null,
-                () -> banking.bankWithdraw(name, withdrawer, checked));
+        return bankMutate(withdrawer, amount, TransactionType.BANK_WITHDRAWAL,
+                checked -> banking.bankWithdraw(name, withdrawer, checked));
     }
 
     @Override
@@ -465,8 +473,7 @@ public final class EconomyDispatcher implements
 
     private CompletableFuture<EconomyResult> run(MutationRequest submitted) {
         if (retired) {
-            return CompletableFuture.completedFuture(new EconomyResult.Rejected(
-                    EconomyResult.Rejected.PROVIDER_RETIRED, "The provider behind this handle is no longer registered"));
+            return retiredResult();
         }
         if (submitted.operationId() != null && !(delegate instanceof TransactionalEconomy)) {
             return CompletableFuture.completedFuture(new EconomyResult.Unsupported("idempotency"));
@@ -529,18 +536,27 @@ public final class EconomyDispatcher implements
 
     @SuppressWarnings("deprecation")
     private CompletableFuture<EconomyResult> bankMutate(
-            UUID target, BigDecimal amount, Currency currency, TransactionType type, @Nullable String reason,
-            Supplier<CompletableFuture<EconomyResult>> op) {
+            UUID target, @Nullable BigDecimal requested, TransactionType type,
+            Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
 
+        if (retired) {
+            return retiredResult();
+        }
+        Currency currency = delegate.defaultCurrency();
+        BigDecimal amount = AmountValidator.validateMagnitude(requested, currency);
         CallerToken caller = CallerToken.current();
         Map<String, String> metadata = TransactionContext.currentMetadata();
 
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, currency, caller, null))) {
             return vetoed();
         }
+        return Outcomes.normalise(() -> op.apply(amount), null)
+                .thenApply(result -> publishEntries(result, caller, null, metadata));
+    }
 
-        return Outcomes.normalise(op, null)
-                .thenApply(result -> publishEntries(result, caller, reason, metadata));
+    private static CompletableFuture<EconomyResult> retiredResult() {
+        return CompletableFuture.completedFuture(new EconomyResult.Rejected(
+                EconomyResult.Rejected.PROVIDER_RETIRED, "The provider behind this handle is no longer registered"));
     }
 
     private static CompletableFuture<EconomyResult> vetoed() {
