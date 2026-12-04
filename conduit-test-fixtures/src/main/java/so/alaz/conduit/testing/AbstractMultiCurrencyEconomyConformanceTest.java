@@ -15,6 +15,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Conformance suite for {@link MultiCurrencyEconomy} providers, covering
  * default-currency equivalence and unsupported-currency semantics.
+ *
+ * <p>{@link #openingBalance(Currency)} states the balance a freshly created
+ * account holds in each currency; every balance a case expects is that
+ * opening balance plus the case's own changes.
  */
 public abstract class AbstractMultiCurrencyEconomyConformanceTest {
 
@@ -35,6 +39,17 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
      */
     protected abstract Currency unsupportedCurrency();
 
+    /**
+     * The balance in {@code currency} that an account holds right after
+     * {@link MultiCurrencyEconomy#createAccount(UUID)} on a fresh UUID.
+     *
+     * @param currency a currency the provider supports
+     * @return the opening balance; zero unless overridden
+     */
+    protected BigDecimal openingBalance(Currency currency) {
+        return BigDecimal.ZERO;
+    }
+
     @BeforeEach
     void initProvider() {
         economy = createMultiCurrencyEconomy();
@@ -42,6 +57,10 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
 
     private BigDecimal money(String value) {
         return new BigDecimal(value);
+    }
+
+    private BigDecimal opened(Currency currency, String change) {
+        return openingBalance(currency).add(money(change));
     }
 
     @Test
@@ -56,8 +75,9 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
 
         economy.deposit(uuid, money("15.00")).join();
 
-        assertThat(economy.getBalance(uuid).join().amount()).isEqualByComparingTo("15.00");
-        assertThat(economy.getBalance(uuid, economy.defaultCurrency()).join().amount()).isEqualByComparingTo("15.00");
+        BigDecimal expected = opened(economy.defaultCurrency(), "15.00");
+        assertThat(economy.getBalance(uuid).join().amount()).isEqualByComparingTo(expected);
+        assertThat(economy.getBalance(uuid, economy.defaultCurrency()).join().amount()).isEqualByComparingTo(expected);
     }
 
     @Test
@@ -69,8 +89,10 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
         economy.deposit(uuid, money("10.00"), economy.defaultCurrency()).join();
         economy.deposit(uuid, money("3.00"), secondary).join();
 
-        assertThat(economy.getBalance(uuid, economy.defaultCurrency()).join().amount()).isEqualByComparingTo("10.00");
-        assertThat(economy.getBalance(uuid, secondary).join().amount()).isEqualByComparingTo("3.00");
+        assertThat(economy.getBalance(uuid, economy.defaultCurrency()).join().amount())
+                .isEqualByComparingTo(opened(economy.defaultCurrency(), "10.00"));
+        assertThat(economy.getBalance(uuid, secondary).join().amount())
+                .isEqualByComparingTo(opened(secondary, "3.00"));
     }
 
     @Test
@@ -102,8 +124,8 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
         EconomyResult result = economy.transfer(from, to, money("5.00"), unsupportedCurrency()).join();
 
         assertThat(result).isInstanceOf(EconomyResult.CurrencyNotSupported.class);
-        // Source must not be debited when the currency is unsupported.
-        assertThat(economy.getBalance(from).join().amount()).isEqualByComparingTo("50.00");
+        assertThat(economy.getBalance(from).join().amount())
+                .isEqualByComparingTo(opened(economy.defaultCurrency(), "50.00"));
     }
 
     @Test
@@ -125,6 +147,7 @@ public abstract class AbstractMultiCurrencyEconomyConformanceTest {
         AbstractEconomyConformanceTest.assertRefused(
                 () -> economy.transfer(account, account, money("5"), currency).join());
 
-        assertThat(economy.getBalance(account, currency).join().amount()).isEqualByComparingTo("50");
+        assertThat(economy.getBalance(account, currency).join().amount())
+                .isEqualByComparingTo(opened(currency, "50"));
     }
 }
