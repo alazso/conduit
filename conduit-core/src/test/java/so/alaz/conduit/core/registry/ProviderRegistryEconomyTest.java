@@ -124,6 +124,39 @@ class ProviderRegistryEconomyTest {
     }
 
     @Test
+    void provider_requiring_1_1_is_accepted() {
+        registry.register(Economy.class, new VersionedEconomy("Current", "1.1"), plugin, ServicePriority.Normal);
+
+        assertThat(registry.getProvider(Economy.class)).isPresent();
+    }
+
+    @Test
+    void provider_requiring_1_2_is_rejected() {
+        Economy newer = new VersionedEconomy("Newer", "1.2");
+
+        assertThatThrownBy(() -> registry.register(Economy.class, newer, plugin, ServicePriority.Normal))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires Conduit API 1.2")
+                .hasMessageContaining("provides 1.1");
+        assertThat(registry.getProvider(Economy.class)).isEmpty();
+    }
+
+    @Test
+    void provider_declaring_1_0_0_still_registers() {
+        registry.register(Economy.class, new VersionedEconomy("Patch", "1.0.0"), plugin, ServicePriority.Normal);
+
+        assertThat(registry.getProvider(Economy.class)).isPresent();
+    }
+
+    @Test
+    void gate_refuses_1_1_on_a_1_0_runtime() {
+        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.1", "1.0")).isFalse();
+        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.0", "1.0")).isTrue();
+        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.0.0", "1.1")).isTrue();
+        assertThat(ProviderRegistryImpl.apiVersionSatisfied("1.1", "2.0")).isTrue();
+    }
+
+    @Test
     void provider_override_wins_regardless_of_priority() {
         MockEconomy high = mock("HighPriority");
         MockEconomy preferred = mock("Preferred");

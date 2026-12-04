@@ -239,17 +239,25 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     private static void requireCompatibleApiVersion(Economy economy) {
         String required = economy.requiredApiVersion();
-        if (!apiVersionSatisfied(required)) {
+        String runtime = Conduit.runtimeApiVersion();
+        if (!apiVersionSatisfied(required, runtime)) {
             throw new IllegalArgumentException(
                     "Economy provider '" + economy.getName() + "' requires Conduit API " + required
-                            + " but this runtime provides " + Conduit.API_VERSION
+                            + " but this runtime provides " + runtime
                             + "; refusing to register an incompatible provider.");
         }
     }
 
-    private static boolean apiVersionSatisfied(String required) {
+    /**
+     * @param required the provider's required version, {@code major.minor} with
+     *                 an optional patch component that is ignored
+     * @param runtime  the runtime's version, {@code major.minor}
+     * @return {@code true} if {@code required} is not newer than {@code runtime}
+     *         by major and minor
+     */
+    static boolean apiVersionSatisfied(String required, String runtime) {
         int[] req = parseMajorMinor(required);
-        int[] cur = parseMajorMinor(Conduit.API_VERSION);
+        int[] cur = parseMajorMinor(runtime);
         if (req[0] != cur[0]) {
             return req[0] < cur[0];
         }

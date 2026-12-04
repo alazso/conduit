@@ -52,7 +52,20 @@ public interface Economy extends Capable {
     @NotNull Currency defaultCurrency();
 
     /**
-     * @return the minimum Conduit API version this provider requires
+     * The minimum Conduit contract version this provider requires, as
+     * {@code major.minor}. The registry compares major and minor with
+     * {@link so.alaz.conduit.api.Conduit#runtimeApiVersion()} and refuses a
+     * provider that requires a newer contract. Providers that declare
+     * {@code "1.0"} or {@code "1.0.0"} keep registering on a 1.1 runtime.
+     *
+     * <p>A provider compiled against contract 1.1 returns {@code "1.1"}. Because
+     * a class that references a 1.1 type can fail to link on an older runtime
+     * before registration is reached, the provider calls
+     * {@link so.alaz.conduit.api.Conduit#runtimeApiVersion()} first in
+     * {@code onEnable}, inside a handler that treats {@link LinkageError} as
+     * "Conduit too old", and only then touches a 1.1 type.
+     *
+     * @return the minimum Conduit contract version this provider requires
      */
     default @NotNull String requiredApiVersion() {
         return "1.0";

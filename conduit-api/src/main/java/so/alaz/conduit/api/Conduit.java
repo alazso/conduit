@@ -28,15 +28,38 @@ import java.util.function.Consumer;
 public final class Conduit {
 
     /**
-     * The {@code major.minor} version of the Conduit API this runtime ships.
-     * Providers declare a minimum via {@link Economy#requiredApiVersion()}; the
-     * registry rejects providers requiring a newer API than this.
+     * The {@code major.minor} contract version of the Conduit API. Providers
+     * declare a minimum via {@link Economy#requiredApiVersion()}; the registry
+     * compares major and minor and rejects a provider that requires a newer
+     * contract than the running one.
+     *
+     * <p>This is a compile-time constant, so javac inlines it into code compiled
+     * against it: in a provider it holds the version the provider was compiled
+     * against, not the version of the running Conduit. Use
+     * {@link #runtimeApiVersion()} for the running version.
      */
-    public static final String API_VERSION = "1.0";
+    public static final String API_VERSION = "1.1";
 
     private static volatile ProviderRegistry registry;
 
     private Conduit() {
+    }
+
+    /**
+     * The {@code major.minor} contract version of the running Conduit. This is a
+     * method, so the value comes from the Conduit runtime loaded in the JVM and
+     * is never inlined into the caller.
+     *
+     * <p>A provider compiled against contract 1.1 calls this first in
+     * {@code onEnable}, inside a handler that treats {@link LinkageError} as
+     * "Conduit too old" (on a runtime older than 1.1 the method does not exist),
+     * and touches a 1.1 type only after it returns.
+     *
+     * @return the running contract version, for example {@code "1.1"}
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    public static @NotNull String runtimeApiVersion() {
+        return API_VERSION;
     }
 
     /**
