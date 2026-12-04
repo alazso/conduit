@@ -10,6 +10,7 @@ dependencies:
     Conduit:
       load: BEFORE
       required: true
+      join-classpath: true
     PlayerPoints:
       load: BEFORE
       required: true

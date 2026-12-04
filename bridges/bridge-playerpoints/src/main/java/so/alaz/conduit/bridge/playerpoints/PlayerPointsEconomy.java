@@ -114,7 +114,7 @@ public final class PlayerPointsEconomy implements Economy {
 
     @Override
     public @NotNull String requiredApiVersion() {
-        return "1.0.0";
+        return "1.1";
     }
 
     @Override

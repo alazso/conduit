@@ -14,6 +14,12 @@ import java.util.concurrent.Executor;
 /**
  * Registers the {@link EssentialsXEconomy} provider with the Conduit registry
  * when both Conduit and EssentialsX are present.
+ *
+ * <p>The bridge is compiled against contract 1.1. {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the bridge before any 1.1 type is
+ * used. Registration is the last step of {@code onEnable} and unregistration
+ * the first step of {@code onDisable}.
  */
 public final class EssentialsXBridgePlugin extends JavaPlugin {
 
@@ -21,6 +27,15 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getComponentLogger().error(Component.text(
+                    "Conduit 0.4.0 or later (contract 1.1) is required; the Conduit EssentialsX bridge will not register.",
+                    NamedTextColor.RED));
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         Plugin essPlugin = getServer().getPluginManager().getPlugin("Essentials");
         if (!(essPlugin instanceof IEssentials essentials)) {
             getComponentLogger().error(Component.text(
@@ -42,9 +57,9 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
                 task -> getServer().getGlobalRegionScheduler().execute(this, task));
         this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), reads, writes);
 
-        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
-                "Registered EssentialsX economy provider with Conduit.", NamedTextColor.GREEN));
+                "Registering the EssentialsX economy provider with Conduit.", NamedTextColor.GREEN));
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
     }
 
     @Override

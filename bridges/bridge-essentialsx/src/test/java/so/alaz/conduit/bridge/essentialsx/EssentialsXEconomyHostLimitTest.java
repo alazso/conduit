@@ -16,15 +16,18 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * Host write refusals in the EssentialsX bridge: each resolves to a completed
- * future with a typed result and publishes no event through the Conduit
- * dispatcher. A refusal made before writing leaves the balance unchanged.
+ * Host write refusals and read failures in the EssentialsX bridge. Each write
+ * refusal resolves to a completed future with a typed result and publishes no
+ * event through the Conduit dispatcher; a refusal made before writing leaves
+ * the balance unchanged. A failed balance read fails the future.
  */
 class EssentialsXEconomyHostLimitTest {
 
@@ -213,6 +216,17 @@ class EssentialsXEconomyHostLimitTest {
                                 .matches("essentialsx:[a-z_]+")))
                 .extracting(result -> ((EconomyResult.Rejected) result).code())
                 .containsExactly("essentialsx:max_money", "essentialsx:min_money", "essentialsx:economy_disabled");
+    }
+
+    @Test
+    void failed_host_read_fails_the_future() {
+        backend.failReads();
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        Throwable failure = catchThrowable(() -> economy.getBalance(alice).join());
+
+        assertThat(failure).isInstanceOf(CompletionException.class)
+                .cause().isInstanceOf(EssentialsBackendException.class);
     }
 
     @Test

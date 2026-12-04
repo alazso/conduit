@@ -15,6 +15,12 @@ import java.util.concurrent.Executor;
 /**
  * Registers the {@link PlayerPointsEconomy} provider with the Conduit registry
  * when both Conduit and PlayerPoints are present.
+ *
+ * <p>The bridge is compiled against contract 1.1. {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the bridge before any 1.1 type is
+ * used. Registration is the last step of {@code onEnable} and unregistration
+ * the first step of {@code onDisable}.
  */
 public final class PlayerPointsBridgePlugin extends JavaPlugin {
 
@@ -22,6 +28,15 @@ public final class PlayerPointsBridgePlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getComponentLogger().error(Component.text(
+                    "Conduit 0.4.0 or later (contract 1.1) is required; the Conduit PlayerPoints bridge will not register.",
+                    NamedTextColor.RED));
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         Plugin ppPlugin = getServer().getPluginManager().getPlugin("PlayerPoints");
         if (!(ppPlugin instanceof PlayerPoints playerPoints)) {
             getComponentLogger().error(Component.text(
@@ -43,9 +58,9 @@ public final class PlayerPointsBridgePlugin extends JavaPlugin {
         Executor asyncExecutor = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
         this.economy = new PlayerPointsEconomy(new PlayerPointsBackendImpl(api), asyncExecutor);
 
-        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
-                "Registered PlayerPoints economy provider with Conduit.", NamedTextColor.GREEN));
+                "Registering the PlayerPoints economy provider with Conduit.", NamedTextColor.GREEN));
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
     }
 
     @Override
