@@ -56,7 +56,7 @@ class TransactionBuilderRoutingTest {
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
         assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest"));
-        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEmpty();
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("source", "quest"));
     }
 
     @Test

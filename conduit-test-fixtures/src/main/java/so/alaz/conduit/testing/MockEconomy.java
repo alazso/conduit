@@ -3,9 +3,12 @@ package so.alaz.conduit.testing;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
+import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
+import so.alaz.conduit.api.economy.support.AbstractEconomyProvider;
 import so.alaz.conduit.api.economy.support.IdempotencyStore;
 import so.alaz.conduit.api.exception.IdempotencyMismatchException;
 import so.alaz.conduit.api.model.AccountPermission;
@@ -27,16 +30,28 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * In-memory, fully-featured economy for tests. Implements the base
- * {@link so.alaz.conduit.api.economy.Economy} plus {@link BankingEconomy},
- * {@link MultiCurrencyEconomy}, and {@link TransactionalEconomy} so it can back
+ * In-memory, fully-featured economy for tests. A native provider: it extends
+ * {@link AbstractEconomyProvider}, serves every money mutation through
+ * {@link #execute(MutationRequest)}, and implements {@link BankingEconomy},
+ * {@link MultiCurrencyEconomy} and {@link TransactionalEconomy} so it can back
  * every conformance suite.
+ *
+ * <p>{@link #execute(MutationRequest)} serves deposit, withdraw, set and
+ * transfer in every supported currency, matched by {@link Currency#id()}. A
+ * request in a currency it does not support answers
+ * {@link EconomyResult.CurrencyNotSupported}. Each recorded history entry
+ * carries the request's actor, reason and metadata. A keyed request runs at
+ * most once per {@code (account, operationId)} pair; a resubmission with the
+ * same kind, counterparty, amount and currency returns the original result,
+ * and one with different parameters completes exceptionally with
+ * {@link IdempotencyMismatchException}.
  *
  * <p>All operations complete synchronously (the returned futures are already
  * complete); tests {@code join()} them explicitly. Monetary values are
@@ -46,14 +61,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * ledger, idempotency or bank state runs under one monitor, so each operation is
  * atomic with respect to all others.
  */
-public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, TransactionalEconomy {
+public final class MockEconomy extends AbstractEconomyProvider
+        implements BankingEconomy, MultiCurrencyEconomy, TransactionalEconomy {
 
     private static final UUID NIL = new UUID(0L, 0L);
 
-    private final String name;
-    private final Currency defaultCurrency;
     private final Map<String, Currency> currencies;
-    private final Set<Capability> capabilities;
 
     private final Map<UUID, Map<String, BigDecimal>> balances = new ConcurrentHashMap<>();
     private final Map<UUID, String> names = new ConcurrentHashMap<>();
@@ -62,13 +75,11 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     private final Map<String, Bank> banks = new ConcurrentHashMap<>();
 
     private MockEconomy(Builder builder) {
-        this.name = builder.name;
-        this.defaultCurrency = builder.defaultCurrency;
+        super(builder.name, builder.defaultCurrency, builder.capabilities);
         this.currencies = Map.copyOf(builder.currencies);
-        this.capabilities = Set.copyOf(builder.capabilities);
         builder.seededAccounts.forEach((uuid, amount) -> {
             Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
-            acct.put(defaultCurrency.id(), amount);
+            acct.put(defaultCurrency().id(), amount);
             balances.put(uuid, acct);
         });
     }
@@ -80,21 +91,6 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     // --- Base economy ---
 
     @Override
-    public @NotNull String getName() {
-        return name;
-    }
-
-    @Override
-    public @NotNull Currency defaultCurrency() {
-        return defaultCurrency;
-    }
-
-    @Override
-    public @NotNull Set<Capability> capabilities() {
-        return capabilities;
-    }
-
-    @Override
     public synchronized @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) {
         return done(balances.containsKey(uuid));
     }
@@ -102,7 +98,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
         balances.computeIfAbsent(uuid, k -> defaultAccount());
-        return done(success(uuid, defaultCurrency, balanceOf(uuid, defaultCurrency), null));
+        return done(success(uuid, balanceOf(uuid, defaultCurrency()), null));
     }
 
     @Override
@@ -110,17 +106,17 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         if (!balances.containsKey(uuid)) {
             return done(new EconomyResult.AccountNotFound(uuid));
         }
-        BigDecimal last = balanceOf(uuid, defaultCurrency);
+        BigDecimal last = balanceOf(uuid, defaultCurrency());
         balances.remove(uuid);
         names.remove(uuid);
-        return done(success(uuid, defaultCurrency, last, null));
+        return done(success(uuid, last, null));
     }
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
         ensure(uuid);
         names.put(uuid, newName);
-        return done(success(uuid, defaultCurrency, balanceOf(uuid, defaultCurrency), null));
+        return done(success(uuid, balanceOf(uuid, defaultCurrency()), null));
     }
 
     @Override
@@ -140,7 +136,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
 
     @Override
     public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid) {
-        return getBalance(uuid, defaultCurrency);
+        return getBalance(uuid, defaultCurrency());
     }
 
     @Override
@@ -150,46 +146,91 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
 
     @Override
     public synchronized @NotNull CompletableFuture<Boolean> canWithdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return done(balanceOf(uuid, defaultCurrency).compareTo(amount) >= 0);
+        return done(balanceOf(uuid, defaultCurrency()).compareTo(amount) >= 0);
     }
 
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return deposit(uuid, amount, defaultCurrency);
-    }
+    // --- Mutations ---
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull String reason) {
-        return deposit(uuid, amount, defaultCurrency);
+    public synchronized @NotNull CompletableFuture<EconomyResult> execute(@NotNull MutationRequest request) {
+        UUID operationId = request.operationId();
+        if (operationId == null) {
+            return done(apply(request));
+        }
+        Object fingerprint = IdempotencyStore.fingerprint(request.kind(), String.valueOf(request.counterparty()),
+                request.amount().stripTrailingZeros(), request.currency().id());
+        try {
+            return done(idempotency.execute(request.account(), operationId, fingerprint, () -> apply(request)));
+        } catch (IdempotencyMismatchException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return withdraw(uuid, amount, defaultCurrency);
+    private EconomyResult apply(MutationRequest request) {
+        Currency currency = currencies.get(request.currency().id());
+        if (currency == null) {
+            return new EconomyResult.CurrencyNotSupported(request.currency());
+        }
+        return switch (request.kind()) {
+            case DEPOSIT -> credit(request, currency);
+            case WITHDRAW -> debit(request, currency);
+            case SET -> overwrite(request, currency);
+            case TRANSFER -> move(request, currency);
+        };
     }
 
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull String reason) {
-        return withdraw(uuid, amount, defaultCurrency);
+    private EconomyResult credit(MutationRequest request, Currency currency) {
+        UUID account = request.account();
+        ensure(account);
+        BigDecimal before = balanceOf(account, currency);
+        BigDecimal after = before.add(request.amount());
+        balances.get(account).put(currency.id(), after);
+        Transaction txn = record(request, TransactionType.DEPOSIT, account, currency, request.amount(), before, after);
+        return committed(request, currency, after, List.of(txn));
     }
 
-    @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        ensure(uuid);
-        BigDecimal before = balanceOf(uuid, defaultCurrency);
-        balances.get(uuid).put(defaultCurrency.id(), amount);
-        Transaction txn = record(TransactionType.ADMIN_SET, uuid, defaultCurrency, amount.subtract(before).abs(), before, amount);
-        return done(success(uuid, defaultCurrency, amount, txn));
+    private EconomyResult debit(MutationRequest request, Currency currency) {
+        UUID account = request.account();
+        ensure(account);
+        BigDecimal before = balanceOf(account, currency);
+        if (before.compareTo(request.amount()) < 0) {
+            return new EconomyResult.InsufficientFunds(before, request.amount(), currency);
+        }
+        BigDecimal after = before.subtract(request.amount());
+        balances.get(account).put(currency.id(), after);
+        Transaction txn = record(request, TransactionType.WITHDRAWAL, account, currency, request.amount(), before, after);
+        return committed(request, currency, after, List.of(txn));
     }
 
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
-        return transfer(from, to, amount, defaultCurrency);
+    private EconomyResult overwrite(MutationRequest request, Currency currency) {
+        UUID account = request.account();
+        ensure(account);
+        BigDecimal before = balanceOf(account, currency);
+        BigDecimal after = request.amount();
+        balances.get(account).put(currency.id(), after);
+        Transaction txn = record(request, TransactionType.ADMIN_SET, account, currency, after.subtract(before).abs(),
+                before, after);
+        return committed(request, currency, after, List.of(txn));
     }
 
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason) {
-        return transfer(from, to, amount, defaultCurrency);
+    private EconomyResult move(MutationRequest request, Currency currency) {
+        UUID from = request.account();
+        UUID to = Objects.requireNonNull(request.counterparty());
+        BigDecimal amount = request.amount();
+        ensure(from);
+        ensure(to);
+        BigDecimal fromBefore = balanceOf(from, currency);
+        if (fromBefore.compareTo(amount) < 0) {
+            return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
+        }
+        BigDecimal fromAfter = fromBefore.subtract(amount);
+        BigDecimal toBefore = balanceOf(to, currency);
+        BigDecimal toAfter = toBefore.add(amount);
+        balances.get(from).put(currency.id(), fromAfter);
+        balances.get(to).put(currency.id(), toAfter);
+        Transaction out = record(request, TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
+        Transaction in = record(request, TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
+        return committed(request, currency, fromAfter, List.of(out, in));
     }
 
     // --- Multi-currency ---
@@ -207,57 +248,6 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     @Override
     public synchronized @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid, @NotNull Currency currency) {
         return done(new Balance(uuid, currency, balanceOf(uuid, currency)));
-    }
-
-    @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        if (!currencies.containsKey(currency.id())) {
-            return done(new EconomyResult.CurrencyNotSupported(currency));
-        }
-        ensure(uuid);
-        BigDecimal before = balanceOf(uuid, currency);
-        BigDecimal after = before.add(amount);
-        balances.get(uuid).put(currency.id(), after);
-        Transaction txn = record(TransactionType.DEPOSIT, uuid, currency, amount, before, after);
-        return done(success(uuid, currency, after, txn));
-    }
-
-    @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        if (!currencies.containsKey(currency.id())) {
-            return done(new EconomyResult.CurrencyNotSupported(currency));
-        }
-        ensure(uuid);
-        BigDecimal before = balanceOf(uuid, currency);
-        if (before.compareTo(amount) < 0) {
-            return done(new EconomyResult.InsufficientFunds(before, amount, currency));
-        }
-        BigDecimal after = before.subtract(amount);
-        balances.get(uuid).put(currency.id(), after);
-        Transaction txn = record(TransactionType.WITHDRAWAL, uuid, currency, amount, before, after);
-        return done(success(uuid, currency, after, txn));
-    }
-
-    @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        requireDistinct(from, to);
-        if (!currencies.containsKey(currency.id())) {
-            return done(new EconomyResult.CurrencyNotSupported(currency));
-        }
-        ensure(from);
-        ensure(to);
-        BigDecimal fromBefore = balanceOf(from, currency);
-        if (fromBefore.compareTo(amount) < 0) {
-            return done(new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
-        }
-        BigDecimal fromAfter = fromBefore.subtract(amount);
-        BigDecimal toBefore = balanceOf(to, currency);
-        BigDecimal toAfter = toBefore.add(amount);
-        balances.get(from).put(currency.id(), fromAfter);
-        balances.get(to).put(currency.id(), toAfter);
-        Transaction out = record(TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
-        Transaction in = record(TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
-        return done(new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false));
     }
 
     // --- Transactional ---
@@ -283,20 +273,33 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         return done(List.copyOf(filtered));
     }
 
+    /**
+     * Builds a keyed {@link MutationRequest.Kind#DEPOSIT} request in the
+     * default currency and calls {@link #execute(MutationRequest)}.
+     */
     @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return idempotent(operationId, TransactionType.DEPOSIT, uuid, null, amount, () -> deposit(uuid, amount));
+    public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+        return execute(keyed(MutationRequest.Kind.DEPOSIT, uuid, null, amount, operationId));
     }
 
+    /**
+     * Builds a keyed {@link MutationRequest.Kind#WITHDRAW} request in the
+     * default currency and calls {@link #execute(MutationRequest)}.
+     */
     @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return idempotent(operationId, TransactionType.WITHDRAWAL, uuid, null, amount, () -> withdraw(uuid, amount));
+    public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+        return execute(keyed(MutationRequest.Kind.WITHDRAW, uuid, null, amount, operationId));
     }
 
+    /**
+     * Builds a keyed {@link MutationRequest.Kind#TRANSFER} request in the
+     * default currency and calls {@link #execute(MutationRequest)}.
+     *
+     * @throws IllegalArgumentException if {@code from} equals {@code to}
+     */
     @Override
-    public synchronized @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        requireDistinct(from, to);
-        return idempotent(operationId, TransactionType.TRANSFER_OUT, from, to, amount, () -> transfer(from, to, amount));
+    public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
+        return execute(keyed(MutationRequest.Kind.TRANSFER, from, to, amount, operationId));
     }
 
     // --- Banking ---
@@ -309,7 +312,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         Bank bank = new Bank(owner);
         bank.members.put(owner, EnumSet.of(AccountPermission.OWNER));
         banks.put(name, bank);
-        return done(success(owner, defaultCurrency, BigDecimal.ZERO, null));
+        return done(success(owner, BigDecimal.ZERO, null));
     }
 
     @Override
@@ -318,7 +321,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         if (removed == null) {
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
         }
-        return done(success(removed.owner, defaultCurrency, removed.balance, null));
+        return done(success(removed.owner, removed.balance, null));
     }
 
     @Override
@@ -329,7 +332,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     @Override
     public synchronized @NotNull CompletableFuture<Balance> getBankBalance(@NotNull String name) {
         Bank bank = banks.get(name);
-        return done(new Balance(bank == null ? NIL : bank.owner, defaultCurrency, bank == null ? BigDecimal.ZERO : bank.balance));
+        return done(new Balance(bank == null ? NIL : bank.owner, defaultCurrency(), bank == null ? BigDecimal.ZERO : bank.balance));
     }
 
     @Override
@@ -340,8 +343,9 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         }
         BigDecimal before = bank.balance;
         bank.balance = before.add(amount);
-        Transaction txn = entry(TransactionType.BANK_DEPOSIT, depositor, defaultCurrency, amount, before, bank.balance);
-        return done(success(depositor, defaultCurrency, bank.balance, txn));
+        Transaction txn = entry(TransactionType.BANK_DEPOSIT, null, depositor, defaultCurrency(), amount, before,
+                bank.balance, null, Map.of());
+        return done(success(depositor, bank.balance, txn));
     }
 
     @Override
@@ -351,12 +355,13 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
         }
         if (bank.balance.compareTo(amount) < 0) {
-            return done(new EconomyResult.InsufficientFunds(bank.balance, amount, defaultCurrency));
+            return done(insufficient(bank.balance, amount));
         }
         BigDecimal before = bank.balance;
         bank.balance = before.subtract(amount);
-        Transaction txn = entry(TransactionType.BANK_WITHDRAWAL, withdrawer, defaultCurrency, amount, before, bank.balance);
-        return done(success(withdrawer, defaultCurrency, bank.balance, txn));
+        Transaction txn = entry(TransactionType.BANK_WITHDRAWAL, null, withdrawer, defaultCurrency(), amount, before,
+                bank.balance, null, Map.of());
+        return done(success(withdrawer, bank.balance, txn));
     }
 
     @Override
@@ -418,30 +423,15 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
 
     // --- Internals ---
 
-    private CompletableFuture<EconomyResult> idempotent(
-            UUID operationId, TransactionType type, UUID primary, @Nullable UUID secondary, BigDecimal amount,
-            java.util.function.Supplier<CompletableFuture<EconomyResult>> op) {
-
-        // Uniqueness is scoped to the primary account, per the normative
-        // contract; the fingerprint normalises scale so "10.0" matches "10.00".
-        Object fingerprint = IdempotencyStore.fingerprint(
-                type, String.valueOf(secondary), amount.stripTrailingZeros(), defaultCurrency.id());
-        try {
-            return done(idempotency.execute(primary, operationId, fingerprint, () -> op.get().join()));
-        } catch (IdempotencyMismatchException e) {
-            return CompletableFuture.failedFuture(e);
-        }
-    }
-
-    private static void requireDistinct(UUID from, UUID to) {
-        if (from.equals(to)) {
-            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
-        }
+    private MutationRequest keyed(MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty,
+                                  BigDecimal amount, UUID operationId) {
+        return new MutationRequest(kind, account, counterparty, amount, defaultCurrency(), operationId, null, null,
+                Map.of(), CallerToken.current());
     }
 
     private Map<String, BigDecimal> defaultAccount() {
         Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
-        acct.put(defaultCurrency.id(), BigDecimal.ZERO);
+        acct.put(defaultCurrency().id(), BigDecimal.ZERO);
         return acct;
     }
 
@@ -457,18 +447,25 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         return acct.getOrDefault(currency.id(), BigDecimal.ZERO);
     }
 
-    private Transaction record(TransactionType type, UUID target, Currency currency, BigDecimal amount, BigDecimal before, BigDecimal after) {
-        Transaction txn = entry(type, target, currency, amount, before, after);
+    private Transaction record(MutationRequest request, TransactionType type, UUID target, Currency currency,
+                               BigDecimal amount, BigDecimal before, BigDecimal after) {
+        Transaction txn = entry(type, request.actor(), target, currency, amount, before, after, request.reason(),
+                request.metadata());
         history.computeIfAbsent(target, k -> new ArrayList<>()).add(txn);
         return txn;
     }
 
-    private static Transaction entry(TransactionType type, UUID target, Currency currency, BigDecimal amount, BigDecimal before, BigDecimal after) {
-        return new Transaction(UUID.randomUUID(), type, null, target, currency, amount, before, after, null, Map.of(), Instant.now());
+    private static Transaction entry(TransactionType type, @Nullable UUID actor, UUID target, Currency currency,
+                                     BigDecimal amount, BigDecimal before, BigDecimal after, @Nullable String reason,
+                                     Map<String, String> metadata) {
+        return new Transaction(UUID.randomUUID(), type, actor, target, currency, amount, before, after, reason,
+                metadata, Instant.now());
     }
 
-    private static EconomyResult.Success success(UUID account, Currency currency, BigDecimal newBalance, @Nullable Transaction txn) {
-        return new EconomyResult.Success(account, currency, newBalance, txn);
+    private static EconomyResult.Success committed(MutationRequest request, Currency currency, BigDecimal newBalance,
+                                                   List<Transaction> entries) {
+        return new EconomyResult.Success(request.account(), currency, newBalance, entries.get(0), entries,
+                request.operationId(), false);
     }
 
     private static <T> CompletableFuture<T> done(T value) {

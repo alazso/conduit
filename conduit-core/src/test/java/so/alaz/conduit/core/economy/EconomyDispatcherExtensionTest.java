@@ -148,7 +148,7 @@ class EconomyDispatcherExtensionTest {
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
         assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
-        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEmpty();
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
     }
 
     /** A minimal base-only economy used to exercise the "unsupported interface" guard. */
