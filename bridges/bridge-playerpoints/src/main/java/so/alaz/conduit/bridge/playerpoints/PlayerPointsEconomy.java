@@ -223,6 +223,7 @@ public final class PlayerPointsEconomy implements Economy {
             if (points < 0) {
                 return overflow(amount);
             }
+            BigDecimal before = balanceOf(uuid);
             try {
                 if (!backend.set(uuid, points)) {
                     return new EconomyResult.ProviderError("PlayerPoints rejected the balance set for " + uuid, null);
@@ -230,7 +231,9 @@ public final class PlayerPointsEconomy implements Economy {
             } catch (RuntimeException failure) {
                 return new EconomyResult.ProviderError("PlayerPoints balance set for " + uuid + " failed", failure);
             }
-            return success(uuid, amount, null);
+            BigDecimal after = balanceOf(uuid);
+            return success(uuid, after,
+                    txn(TransactionType.ADMIN_SET, uuid, after.subtract(before).abs(), before, after, null));
         }));
     }
 

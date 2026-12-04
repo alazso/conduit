@@ -1,14 +1,21 @@
 package so.alaz.conduit.bridge.essentialsx;
 
+import org.bukkit.event.Event;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.event.EconomyTransactionEvent;
+import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
+import so.alaz.conduit.core.economy.EconomyDispatcher;
+import so.alaz.conduit.core.interceptor.InterceptorBus;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -78,6 +85,44 @@ class EssentialsXEconomyIntegrityTest {
     }
 
     @Test
+    void set_returns_ADMIN_SET_entry() {
+        UUID account = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(account, "100.00");
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.set(account, new BigDecimal("25.00")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.newBalance()).isEqualByComparingTo("25.00");
+            assertThat(success.entries()).singleElement().satisfies(entry -> {
+                assertThat(entry.type()).isEqualTo(TransactionType.ADMIN_SET);
+                assertThat(entry.target()).isEqualTo(account);
+                assertThat(entry.balanceBefore()).isEqualByComparingTo("100.00");
+                assertThat(entry.balanceAfter()).isEqualByComparingTo("25.00");
+                assertThat(entry.amount()).isEqualByComparingTo("75.00");
+            });
+        });
+    }
+
+    @Test
+    void set_through_the_dispatcher_publishes_exactly_one_event() {
+        UUID account = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(account, "100.00");
+        List<Event> events = new CopyOnWriteArrayList<>();
+        Economy economy = new EconomyDispatcher(new EssentialsXEconomy(backend, Runnable::run),
+                new InterceptorBus(), events::add);
+
+        assertThat(economy.set(account, new BigDecimal("140.00")).join()).isInstanceOf(EconomyResult.Success.class);
+
+        assertThat(events).singleElement().isInstanceOfSatisfying(EconomyTransactionEvent.class, event -> {
+            assertThat(event.getTransaction().type()).isEqualTo(TransactionType.ADMIN_SET);
+            assertThat(event.getTransaction().target()).isEqualTo(account);
+            assertThat(event.getTransaction().balanceBefore()).isEqualByComparingTo("100.00");
+            assertThat(event.getTransaction().balanceAfter()).isEqualByComparingTo("140.00");
+        });
+    }
+
+    @Test
     void concurrent_withdrawals_never_overdraw() throws Exception {
         UUID account = UUID.randomUUID();
         FakeEssentialsBackend backend = new FakeEssentialsBackend();
@@ -109,5 +154,12 @@ class EssentialsXEconomyIntegrityTest {
             pool.shutdown();
             pool.awaitTermination(10, TimeUnit.SECONDS);
         }
+    }
+
+    private static FakeEssentialsBackend funded(UUID account, String balance) {
+        FakeEssentialsBackend backend = new FakeEssentialsBackend();
+        backend.join(account);
+        backend.setBalance(account, new BigDecimal(balance));
+        return backend;
     }
 }

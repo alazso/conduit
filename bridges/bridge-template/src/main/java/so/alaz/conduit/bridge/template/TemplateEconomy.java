@@ -162,8 +162,10 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+        BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
         balances.put(uuid, amount);
-        return done(success(uuid, amount, null));
+        return done(success(uuid, amount,
+                txn(TransactionType.ADMIN_SET, uuid, amount.subtract(before).abs(), before, amount)));
     }
 
     @Override

@@ -1,14 +1,21 @@
 package so.alaz.conduit.bridge.playerpoints;
 
+import org.bukkit.event.Event;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.event.EconomyTransactionEvent;
+import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
+import so.alaz.conduit.core.economy.EconomyDispatcher;
+import so.alaz.conduit.core.interceptor.InterceptorBus;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +83,53 @@ class PlayerPointsEconomyIntegrityTest {
 
         assertThat(deposit).isInstanceOf(EconomyResult.AccountNotFound.class);
         assertThat(set).isInstanceOf(EconomyResult.AccountNotFound.class);
+    }
+
+    @Test
+    void set_returns_ADMIN_SET_entry_with_the_balance_read_after_write() {
+        UUID account = UUID.randomUUID();
+        // The host stores at most 50 points on a set, as a change listener that lowers the new balance does.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean set(@NotNull UUID uuid, int amount) {
+                return super.set(uuid, Math.min(amount, 50));
+            }
+        };
+        backend.give(account, 100);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.set(account, new BigDecimal("80")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.newBalance()).isEqualByComparingTo("50");
+            assertThat(success.entries()).singleElement().satisfies(entry -> {
+                assertThat(entry.type()).isEqualTo(TransactionType.ADMIN_SET);
+                assertThat(entry.target()).isEqualTo(account);
+                assertThat(entry.balanceBefore()).isEqualByComparingTo("100");
+                assertThat(entry.balanceAfter()).isEqualByComparingTo("50");
+                assertThat(entry.amount()).isEqualByComparingTo("50");
+            });
+        });
+        assertThat(backend.look(account)).isEqualTo(50);
+    }
+
+    @Test
+    void set_through_the_dispatcher_publishes_exactly_one_event() {
+        UUID account = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        backend.give(account, 100);
+        List<Event> events = new CopyOnWriteArrayList<>();
+        Economy economy = new EconomyDispatcher(new PlayerPointsEconomy(backend, Runnable::run),
+                new InterceptorBus(), events::add);
+
+        assertThat(economy.set(account, new BigDecimal("30")).join()).isInstanceOf(EconomyResult.Success.class);
+
+        assertThat(events).singleElement().isInstanceOfSatisfying(EconomyTransactionEvent.class, event -> {
+            assertThat(event.getTransaction().type()).isEqualTo(TransactionType.ADMIN_SET);
+            assertThat(event.getTransaction().target()).isEqualTo(account);
+            assertThat(event.getTransaction().balanceBefore()).isEqualByComparingTo("100");
+            assertThat(event.getTransaction().balanceAfter()).isEqualByComparingTo("30");
+        });
     }
 
     @Test

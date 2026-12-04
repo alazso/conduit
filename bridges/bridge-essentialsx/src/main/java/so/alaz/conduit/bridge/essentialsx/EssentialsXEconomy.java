@@ -236,12 +236,15 @@ public final class EssentialsXEconomy implements Economy {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
+            BigDecimal before = backend.balance(uuid);
             try {
                 backend.setBalance(uuid, amount);
             } catch (RuntimeException failure) {
                 return refused("balance set for " + uuid, failure);
             }
-            return success(uuid, amount, null);
+            BigDecimal after = backend.balance(uuid);
+            return success(uuid, after,
+                    txn(TransactionType.ADMIN_SET, uuid, after.subtract(before).abs(), before, after, null));
         }));
     }
 
