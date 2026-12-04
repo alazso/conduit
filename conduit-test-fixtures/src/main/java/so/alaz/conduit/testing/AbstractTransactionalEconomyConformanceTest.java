@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Conformance suite for {@link TransactionalEconomy} providers, focused on the
- * normative idempotency contract and transaction history.
+ * normative idempotency contract and transaction history. An operation id is
+ * unique per provider, so the same id on another account is a mismatch.
  */
 public abstract class AbstractTransactionalEconomyConformanceTest {
 
@@ -60,6 +61,7 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         fund(uuid, "0.00");
         UUID op = UUID.randomUUID();
 
+        int historyBefore = economy.getTransactionHistory(uuid, 100).join().size();
         EconomyResult first = economy.depositIdempotent(uuid, money("10.00"), op).join();
         EconomyResult second = economy.depositIdempotent(uuid, money("10.00"), op).join();
 
@@ -67,11 +69,16 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         assertThat(second).isInstanceOf(EconomyResult.Success.class);
         // Not re-executed: balance reflects a single deposit.
         assertThat(economy.getBalance(uuid).join().amount()).isEqualByComparingTo("10.00");
+        assertThat(economy.getTransactionHistory(uuid, 100).join()).hasSize(historyBefore + 1);
 
         EconomyResult.Success s1 = (EconomyResult.Success) first;
         EconomyResult.Success s2 = (EconomyResult.Success) second;
+        assertThat(s1.replayed()).isFalse();
+        assertThat(s2.replayed()).isTrue();
         assertThat(s2.newBalance()).isEqualByComparingTo(s1.newBalance());
         assertThat(s2.transaction()).isEqualTo(s1.transaction());
+        assertThat(s2.entries()).isEqualTo(s1.entries());
+        assertThat(s2.operationId()).isEqualTo(op);
     }
 
     @Test
@@ -99,22 +106,21 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
     }
 
     @Test
-    void same_operationId_on_different_accounts_executes_independently() {
+    void same_id_on_a_different_account_is_a_mismatch() {
         UUID a = UUID.randomUUID();
         UUID b = UUID.randomUUID();
         fund(a, "0.00");
         fund(b, "0.00");
         UUID op = UUID.randomUUID();
 
-        // The contract scopes operationId uniqueness to the primary account, so
-        // the same id on a different account must NOT be treated as a replay.
         EconomyResult first = economy.depositIdempotent(a, money("10.00"), op).join();
-        EconomyResult second = economy.depositIdempotent(b, money("10.00"), op).join();
 
         assertThat(first).isInstanceOf(EconomyResult.Success.class);
-        assertThat(second).isInstanceOf(EconomyResult.Success.class);
+        assertThatThrownBy(() -> economy.depositIdempotent(b, money("10.00"), op).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCauseInstanceOf(IdempotencyMismatchException.class);
         assertThat(economy.getBalance(a).join().amount()).isEqualByComparingTo("10.00");
-        assertThat(economy.getBalance(b).join().amount()).isEqualByComparingTo("10.00");
+        assertThat(economy.getBalance(b).join().amount()).isEqualByComparingTo("0.00");
     }
 
     @Test

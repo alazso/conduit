@@ -37,6 +37,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -371,6 +372,18 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
         TransactionalEconomy tx = transactional();
         return read(() -> tx.getTransactionHistory(uuid, filter));
+    }
+
+    /**
+     * Forwards to the provider. This is a read: no interceptor runs and nothing
+     * is published. A retired handle completes exceptionally with
+     * {@link ProviderNotFoundException}.
+     */
+    @Override
+    public @NotNull CompletableFuture<Optional<EconomyResult.Success>> findOperation(@NotNull UUID operationId) {
+        TransactionalEconomy tx = transactional();
+        Objects.requireNonNull(operationId, "operationId");
+        return read(() -> tx.findOperation(operationId));
     }
 
     @Override

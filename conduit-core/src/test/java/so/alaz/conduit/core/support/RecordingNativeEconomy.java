@@ -2,7 +2,6 @@ package so.alaz.conduit.core.support;
 
 import org.jetbrains.annotations.NotNull;
 
-import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
@@ -21,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -32,7 +32,8 @@ import java.util.function.Function;
  * it receives and the thread it was received on, and answers from a
  * replaceable script. The default script commits with one entry per affected
  * account, carrying the request's actor and operation id and no reason or
- * metadata.
+ * metadata. {@link #findOperation(UUID)} records the id and answers from a
+ * second replaceable script, empty by default.
  */
 public final class RecordingNativeEconomy extends AbstractEconomyProvider
         implements MultiCurrencyEconomy, TransactionalEconomy {
@@ -45,6 +46,9 @@ public final class RecordingNativeEconomy extends AbstractEconomyProvider
     private final List<Thread> threads = new CopyOnWriteArrayList<>();
     private volatile Function<MutationRequest, CompletableFuture<EconomyResult>> script =
             request -> CompletableFuture.completedFuture(committed(request));
+    private final List<UUID> lookups = new CopyOnWriteArrayList<>();
+    private volatile Function<UUID, CompletableFuture<Optional<EconomyResult.Success>>> lookup =
+            operationId -> CompletableFuture.completedFuture(Optional.empty());
 
     public RecordingNativeEconomy() {
         this(COINS, Set.of(COINS, GEMS));
@@ -62,6 +66,19 @@ public final class RecordingNativeEconomy extends AbstractEconomyProvider
     public RecordingNativeEconomy answering(Function<MutationRequest, CompletableFuture<EconomyResult>> script) {
         this.script = script;
         return this;
+    }
+
+    /**
+     * @param lookup the answer to every later {@link #findOperation(UUID)}
+     * @return this provider
+     */
+    public RecordingNativeEconomy lookingUp(Function<UUID, CompletableFuture<Optional<EconomyResult.Success>>> lookup) {
+        this.lookup = lookup;
+        return this;
+    }
+
+    public List<UUID> lookups() {
+        return List.copyOf(lookups);
     }
 
     public List<MutationRequest> requests() {
@@ -129,23 +146,9 @@ public final class RecordingNativeEconomy extends AbstractEconomyProvider
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.DEPOSIT, uuid, null, amount, operationId));
-    }
-
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.WITHDRAW, uuid, null, amount, operationId));
-    }
-
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.TRANSFER, from, to, amount, operationId));
-    }
-
-    private MutationRequest keyed(MutationRequest.Kind kind, UUID account, UUID counterparty, BigDecimal amount, UUID operationId) {
-        return new MutationRequest(kind, account, counterparty, amount, defaultCurrency(), operationId, null, null,
-                Map.of(), CallerToken.current());
+    public @NotNull CompletableFuture<Optional<EconomyResult.Success>> findOperation(@NotNull UUID operationId) {
+        lookups.add(operationId);
+        return lookup.apply(operationId);
     }
 
     @Override public @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) { return CompletableFuture.completedFuture(true); }

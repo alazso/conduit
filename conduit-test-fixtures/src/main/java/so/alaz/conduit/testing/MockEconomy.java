@@ -3,7 +3,6 @@ package so.alaz.conduit.testing;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.MutationRequest;
@@ -30,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -46,12 +46,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * transfer in every supported currency, matched by {@link Currency#id()}. A
  * request in a currency it does not support answers
  * {@link EconomyResult.CurrencyNotSupported}. Each recorded history entry
- * carries the request's actor, reason and metadata. A keyed request runs at
- * most once per {@code (account, operationId)} pair; a resubmission with the
- * same kind, counterparty, amount and currency returns the original result,
- * a success marked {@link EconomyResult.Success#replayed() replayed}, and one
- * with different parameters completes exceptionally with
- * {@link IdempotencyMismatchException}.
+ * carries the request's actor, reason and metadata. Every success of a
+ * mutation carries an operation id: the request's, or a random one for a
+ * request without one.
+ *
+ * <p>A keyed request runs at most once per {@code operationId} across the
+ * provider. A resubmission with the same kind, account, counterparty, currency
+ * id and amount, compared without trailing zeros, returns the original success
+ * marked {@link EconomyResult.Success#replayed() replayed}; one with different
+ * parameters completes exceptionally with {@link IdempotencyMismatchException}.
+ * Only a success is recorded. {@link #findOperation(UUID)} returns the recorded
+ * success. A keyed transfer returns both entries and a keyed set returns its
+ * {@link TransactionType#ADMIN_SET} entry. The record is kept in memory
+ * through {@link IdempotencyStore} and is lost with the instance.
  *
  * <p>All operations complete synchronously (the returned futures are already
  * complete); tests {@code join()} them explicitly. Monetary values are
@@ -157,10 +164,10 @@ public final class MockEconomy extends AbstractEconomyProvider
         if (operationId == null) {
             return done(apply(request));
         }
-        Object fingerprint = IdempotencyStore.fingerprint(request.kind(), String.valueOf(request.counterparty()),
-                request.amount().stripTrailingZeros(), request.currency().id());
+        Object fingerprint = IdempotencyStore.fingerprint(request.kind(), request.account(),
+                String.valueOf(request.counterparty()), request.currency().id(), request.amount().stripTrailingZeros());
         try {
-            return done(idempotency.execute(request.account(), operationId, fingerprint, () -> apply(request)));
+            return done(idempotency.execute(operationId, fingerprint, () -> apply(request)));
         } catch (IdempotencyMismatchException e) {
             return CompletableFuture.failedFuture(e);
         }
@@ -273,33 +280,9 @@ public final class MockEconomy extends AbstractEconomyProvider
         return done(List.copyOf(filtered));
     }
 
-    /**
-     * Builds a keyed {@link MutationRequest.Kind#DEPOSIT} request in the
-     * default currency and calls {@link #execute(MutationRequest)}.
-     */
     @Override
-    public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.DEPOSIT, uuid, null, amount, operationId));
-    }
-
-    /**
-     * Builds a keyed {@link MutationRequest.Kind#WITHDRAW} request in the
-     * default currency and calls {@link #execute(MutationRequest)}.
-     */
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.WITHDRAW, uuid, null, amount, operationId));
-    }
-
-    /**
-     * Builds a keyed {@link MutationRequest.Kind#TRANSFER} request in the
-     * default currency and calls {@link #execute(MutationRequest)}.
-     *
-     * @throws IllegalArgumentException if {@code from} equals {@code to}
-     */
-    @Override
-    public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        return execute(keyed(MutationRequest.Kind.TRANSFER, from, to, amount, operationId));
+    public synchronized @NotNull CompletableFuture<Optional<EconomyResult.Success>> findOperation(@NotNull UUID operationId) {
+        return done(idempotency.find(operationId));
     }
 
     // --- Banking ---
@@ -423,12 +406,6 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     // --- Internals ---
 
-    private MutationRequest keyed(MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty,
-                                  BigDecimal amount, UUID operationId) {
-        return new MutationRequest(kind, account, counterparty, amount, defaultCurrency(), operationId, null, null,
-                Map.of(), CallerToken.current());
-    }
-
     private Map<String, BigDecimal> defaultAccount() {
         Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
         acct.put(defaultCurrency().id(), BigDecimal.ZERO);
@@ -464,8 +441,9 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     private static EconomyResult.Success committed(MutationRequest request, Currency currency, BigDecimal newBalance,
                                                    List<Transaction> entries) {
+        UUID operationId = request.operationId() != null ? request.operationId() : UUID.randomUUID();
         return new EconomyResult.Success(request.account(), currency, newBalance, entries.get(0), entries,
-                request.operationId(), false);
+                operationId, false);
     }
 
     private static <T> CompletableFuture<T> done(T value) {

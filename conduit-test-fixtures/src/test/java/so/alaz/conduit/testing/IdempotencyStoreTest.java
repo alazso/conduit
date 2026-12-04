@@ -51,8 +51,8 @@ class IdempotencyStoreTest {
         UUID op = UUID.randomUUID();
         Object fp = IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10.00"));
 
-        EconomyResult first = store.execute(account, op, fp, counted(() -> ok(account)));
-        EconomyResult second = store.execute(account, op, fp, counted(() -> ok(account)));
+        EconomyResult first = store.execute(op, fp, counted(() -> ok(account)));
+        EconomyResult second = store.execute(op, fp, counted(() -> ok(account)));
 
         assertThat(executions.get()).isEqualTo(1);
         assertThat(first).isInstanceOfSatisfying(EconomyResult.Success.class,
@@ -67,24 +67,64 @@ class IdempotencyStoreTest {
     void different_fingerprint_for_same_id_throws_mismatch() {
         UUID account = UUID.randomUUID();
         UUID op = UUID.randomUUID();
-        store.execute(account, op, IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10")), () -> ok(account));
+        store.execute(op, IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10")), () -> ok(account));
 
-        assertThatThrownBy(() -> store.execute(account, op,
+        assertThatThrownBy(() -> store.execute(op,
                 IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("99")), () -> ok(account)))
                 .isInstanceOf(IdempotencyMismatchException.class);
     }
 
     @Test
-    void same_id_on_different_accounts_executes_independently() {
+    void same_id_on_a_different_account_is_a_mismatch() {
         UUID a = UUID.randomUUID();
         UUID b = UUID.randomUUID();
         UUID op = UUID.randomUUID();
-        Object fp = IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10"));
 
-        store.execute(a, op, fp, () -> ok(a));
-        store.execute(b, op, fp, () -> ok(b));
+        store.execute(op, IdempotencyStore.fingerprint("DEPOSIT", a, new BigDecimal("10")), counted(() -> ok(a)));
 
-        assertThat(store.size()).isEqualTo(2);
+        assertThatThrownBy(() -> store.execute(op, IdempotencyStore.fingerprint("DEPOSIT", b, new BigDecimal("10")),
+                counted(() -> ok(b)))).isInstanceOf(IdempotencyMismatchException.class);
+        assertThat(executions.get()).isEqualTo(1);
+        assertThat(store.size()).isEqualTo(1);
+    }
+
+    @Test
+    void find_returns_the_recorded_success_only() {
+        UUID account = UUID.randomUUID();
+        UUID committed = UUID.randomUUID();
+        UUID refused = UUID.randomUUID();
+        Object fp = IdempotencyStore.fingerprint("DEPOSIT", account, new BigDecimal("10"));
+        EconomyResult first = store.execute(committed, fp, () -> ok(account));
+        store.execute(refused, fp, () -> new EconomyResult.ProviderError("offline", null));
+
+        assertThat(store.find(committed)).hasValueSatisfying(success -> {
+            assertThat(success.replayed()).isTrue();
+            assertThat(success).usingRecursiveComparison().ignoringFields("replayed").isEqualTo(first);
+        });
+        assertThat(store.find(refused)).isEmpty();
+        assertThat(store.find(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void find_while_the_operation_runs_is_empty() throws Exception {
+        UUID account = UUID.randomUUID();
+        UUID op = UUID.randomUUID();
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+
+        Future<EconomyResult> first = pool.submit(() -> store.execute(op,
+                IdempotencyStore.fingerprint("DEPOSIT", account, new BigDecimal("10")), () -> {
+                    running.countDown();
+                    await(release);
+                    return ok(account);
+                }));
+        assertThat(running.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(store.find(op)).isEmpty();
+
+        release.countDown();
+        first.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        assertThat(store.find(op)).isPresent();
     }
 
     @Test
@@ -95,7 +135,7 @@ class IdempotencyStoreTest {
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        Future<EconomyResult> first = pool.submit(() -> store.execute(account, op, fp, counted(() -> {
+        Future<EconomyResult> first = pool.submit(() -> store.execute(op, fp, counted(() -> {
             running.countDown();
             await(release);
             return ok(account);
@@ -104,7 +144,7 @@ class IdempotencyStoreTest {
         AtomicReference<Thread> waiter = new AtomicReference<>();
         Future<EconomyResult> second = pool.submit(() -> {
             waiter.set(Thread.currentThread());
-            return store.execute(account, op, fp, counted(() -> ok(account)));
+            return store.execute(op, fp, counted(() -> ok(account)));
         });
         awaitParked(waiter);
         assertThat(second).isNotDone();
@@ -129,7 +169,7 @@ class IdempotencyStoreTest {
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        Future<EconomyResult> first = pool.submit(() -> store.execute(account, op,
+        Future<EconomyResult> first = pool.submit(() -> store.execute(op,
                 IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10")), counted(() -> {
                     running.countDown();
                     await(release);
@@ -137,7 +177,7 @@ class IdempotencyStoreTest {
                 })));
         assertThat(running.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
 
-        assertThatThrownBy(() -> store.execute(account, op,
+        assertThatThrownBy(() -> store.execute(op,
                 IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("99")), counted(() -> ok(account))))
                 .isInstanceOfSatisfying(IdempotencyMismatchException.class,
                         mismatch -> assertThat(mismatch.operationId()).isEqualTo(op));
@@ -154,9 +194,9 @@ class IdempotencyStoreTest {
         UUID op = UUID.randomUUID();
         Object fp = IdempotencyStore.fingerprint("WITHDRAW", new BigDecimal("10"));
 
-        EconomyResult failed = store.execute(account, op, fp,
+        EconomyResult failed = store.execute(op, fp,
                 counted(() -> new EconomyResult.ProviderError("storage offline", null)));
-        EconomyResult retried = store.execute(account, op, fp, counted(() -> ok(account)));
+        EconomyResult retried = store.execute(op, fp, counted(() -> ok(account)));
 
         assertThat(failed).isInstanceOf(EconomyResult.ProviderError.class);
         assertThat(retried).isInstanceOfSatisfying(EconomyResult.Success.class,
@@ -171,12 +211,12 @@ class IdempotencyStoreTest {
         UUID op = UUID.randomUUID();
         Object fp = IdempotencyStore.fingerprint("DEPOSIT", new BigDecimal("10"));
 
-        assertThatThrownBy(() -> store.execute(account, op, fp, counted(() -> {
+        assertThatThrownBy(() -> store.execute(op, fp, counted(() -> {
             throw new IllegalStateException("connection reset");
         }))).isInstanceOf(IllegalStateException.class);
         assertThat(store.size()).isZero();
 
-        EconomyResult retried = store.execute(account, op, fp, counted(() -> ok(account)));
+        EconomyResult retried = store.execute(op, fp, counted(() -> ok(account)));
 
         assertThat(retried).isInstanceOfSatisfying(EconomyResult.Success.class,
                 success -> assertThat(success.replayed()).isFalse());
@@ -191,7 +231,7 @@ class IdempotencyStoreTest {
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        Future<EconomyResult> first = pool.submit(() -> store.execute(account, op, fp, counted(() -> {
+        Future<EconomyResult> first = pool.submit(() -> store.execute(op, fp, counted(() -> {
             running.countDown();
             await(release);
             return new EconomyResult.InsufficientFunds(BigDecimal.ZERO, BigDecimal.TEN,
@@ -201,7 +241,7 @@ class IdempotencyStoreTest {
         AtomicReference<Thread> waiter = new AtomicReference<>();
         Future<EconomyResult> second = pool.submit(() -> {
             waiter.set(Thread.currentThread());
-            return store.execute(account, op, fp, counted(() -> ok(account)));
+            return store.execute(op, fp, counted(() -> ok(account)));
         });
         awaitParked(waiter);
 

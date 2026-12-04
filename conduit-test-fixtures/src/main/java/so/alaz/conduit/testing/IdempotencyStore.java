@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -48,19 +49,16 @@ import java.util.function.Supplier;
  */
 public final class IdempotencyStore {
 
-    private record Key(UUID account, UUID operationId) {
-    }
-
     private record Entry(Object fingerprint, CompletableFuture<EconomyResult> outcome) {
     }
 
-    private final Map<Key, Entry> entries = new ConcurrentHashMap<>();
+    private final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
 
     /**
      * Run {@code operation} unless a success is already recorded, or an
-     * operation is running, for this {@code (account, operationId)} pair.
+     * operation is running, for this {@code operationId}. The key is the id
+     * alone, so the fingerprint includes every account the operation names.
      *
-     * @param account     the primary account the operation targets
      * @param operationId the idempotency key
      * @param fingerprint the operation's intrinsic-parameter fingerprint
      * @param operation   the operation to run when the key is free
@@ -70,13 +68,11 @@ public final class IdempotencyStore {
      *                                      with a different fingerprint
      */
     public @NotNull EconomyResult execute(
-            @NotNull UUID account, @NotNull UUID operationId,
-            @NotNull Object fingerprint, @NotNull Supplier<EconomyResult> operation) {
+            @NotNull UUID operationId, @NotNull Object fingerprint, @NotNull Supplier<EconomyResult> operation) {
 
         Objects.requireNonNull(fingerprint, "fingerprint");
         Objects.requireNonNull(operation, "operation");
-        Key key = new Key(Objects.requireNonNull(account, "account"),
-                Objects.requireNonNull(operationId, "operationId"));
+        UUID key = Objects.requireNonNull(operationId, "operationId");
         while (true) {
             Entry reserved = new Entry(fingerprint, new CompletableFuture<>());
             Entry existing = entries.putIfAbsent(key, reserved);
@@ -85,7 +81,7 @@ public final class IdempotencyStore {
             }
             if (!existing.fingerprint().equals(fingerprint)) {
                 throw new IdempotencyMismatchException(operationId,
-                        "parameters differ from the original submission for account " + account);
+                        "parameters differ from the original submission");
             }
             EconomyResult recorded = awaitSuccess(existing);
             if (recorded != null) {
@@ -94,7 +90,7 @@ public final class IdempotencyStore {
         }
     }
 
-    private EconomyResult run(Key key, Entry reserved, Supplier<EconomyResult> operation) {
+    private EconomyResult run(UUID key, Entry reserved, Supplier<EconomyResult> operation) {
         EconomyResult result;
         try {
             result = operation.get();
@@ -108,6 +104,24 @@ public final class IdempotencyStore {
         }
         reserved.outcome().complete(result);
         return result;
+    }
+
+    /**
+     * The recorded success for {@code operationId}, marked
+     * {@link EconomyResult.Success#replayed() replayed}. An operation that is
+     * still running has no recorded success yet.
+     *
+     * @param operationId the idempotency key
+     * @return the recorded success, or empty
+     */
+    public @NotNull Optional<EconomyResult.Success> find(@NotNull UUID operationId) {
+        Entry entry = entries.get(Objects.requireNonNull(operationId, "operationId"));
+        if (entry == null || !entry.outcome().isDone() || entry.outcome().isCompletedExceptionally()) {
+            return Optional.empty();
+        }
+        return entry.outcome().join() instanceof EconomyResult.Success success
+                ? Optional.of(replayed(success))
+                : Optional.empty();
     }
 
     private static EconomyResult awaitSuccess(Entry existing) {
