@@ -37,6 +37,7 @@ public final class ConduitPlugin extends JavaPlugin {
     private EventPublisher eventPublisher;
     private MetricsService metrics;
     private ConduitCommand command;
+    private ConduitPlaceholderExpansion placeholders;
 
     @Override
     public void onEnable() {
@@ -66,6 +67,7 @@ public final class ConduitPlugin extends JavaPlugin {
             metrics.shutdown();
         }
         unregisterCommand();
+        unregisterPlaceholders();
         Conduit.shutdown();
     }
 
@@ -91,7 +93,16 @@ public final class ConduitPlugin extends JavaPlugin {
         }
         ConduitPlaceholderExpansion expansion = new ConduitPlaceholderExpansion(getPluginMeta().getVersion());
         expansion.register();
+        this.placeholders = expansion;
         getComponentLogger().info(Component.text("Registered PlaceholderAPI expansion.", NamedTextColor.GREEN));
+    }
+
+    private void unregisterPlaceholders() {
+        if (placeholders == null) {
+            return;
+        }
+        placeholders.unregister();
+        placeholders = null;
     }
 
     private void applyProviderOverride() {

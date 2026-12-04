@@ -20,6 +20,7 @@ dependencies {
     implementation("dev.faststats.metrics:bukkit:$faststatsVersion")
 
     testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation("me.clip:placeholderapi:2.11.6")
     testImplementation(project(":conduit-test-fixtures"))
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("org.assertj:assertj-core:$assertjVersion")
