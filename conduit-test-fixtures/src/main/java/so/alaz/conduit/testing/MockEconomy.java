@@ -48,17 +48,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * request in a currency it does not support answers
  * {@link EconomyResult.CurrencyNotSupported}. Each recorded history entry
  * carries the request's actor, reason and metadata. Every success of a
- * mutation carries an operation id: the request's, or a random one for a
- * request without one.
+ * mutation carries an operation id: the request's, or, for a request without
+ * one, a fresh id that the mock assigns before it runs the request and records
+ * like a supplied one.
  *
- * <p>A keyed request runs at most once per {@code operationId} across the
- * provider. A resubmission with the same kind, account, counterparty, currency
- * id and amount, compared without trailing zeros, returns the original success
- * marked {@link EconomyResult.Success#replayed() replayed}; one with different
+ * <p>A request runs at most once per operation id across the provider,
+ * whether the id was supplied or assigned. A keyed resubmission with the same
+ * kind, account, counterparty, currency id and amount, compared without
+ * trailing zeros, returns the original success marked
+ * {@link EconomyResult.Success#replayed() replayed}; one with different
  * parameters completes exceptionally with {@link IdempotencyMismatchException}.
  * Only a success is recorded. {@link #findOperation(UUID)} returns the recorded
- * success; {@link #failNextLookup()} makes the next lookup fail. A keyed
- * transfer returns both entries and a keyed set returns its
+ * success for a supplied or an assigned id; {@link #failNextLookup()} makes the
+ * next lookup fail. A transfer returns both entries and a set returns its
  * {@link TransactionType#ADMIN_SET} entry. The record is kept in memory
  * through {@link IdempotencyStore} and is lost with the instance.
  *
@@ -218,43 +220,40 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> execute(@NotNull MutationRequest request) {
-        UUID operationId = request.operationId();
-        if (operationId == null) {
-            return done(apply(request));
-        }
+        UUID operationId = request.operationId() != null ? request.operationId() : UUID.randomUUID();
         Object fingerprint = IdempotencyStore.fingerprint(request.kind(), request.account(),
                 String.valueOf(request.counterparty()), request.currency().id(), request.amount().stripTrailingZeros());
         try {
-            return done(idempotency.execute(operationId, fingerprint, () -> apply(request)));
+            return done(idempotency.execute(operationId, fingerprint, () -> apply(request, operationId)));
         } catch (IdempotencyMismatchException e) {
             return CompletableFuture.failedFuture(e);
         }
     }
 
-    private EconomyResult apply(MutationRequest request) {
+    private EconomyResult apply(MutationRequest request, UUID operationId) {
         Currency currency = currencies.get(request.currency().id());
         if (currency == null) {
             return new EconomyResult.CurrencyNotSupported(request.currency());
         }
         return switch (request.kind()) {
-            case DEPOSIT -> credit(request, currency);
-            case WITHDRAW -> debit(request, currency);
-            case SET -> overwrite(request, currency);
-            case TRANSFER -> move(request, currency);
+            case DEPOSIT -> credit(request, operationId, currency);
+            case WITHDRAW -> debit(request, operationId, currency);
+            case SET -> overwrite(request, operationId, currency);
+            case TRANSFER -> move(request, operationId, currency);
         };
     }
 
-    private EconomyResult credit(MutationRequest request, Currency currency) {
+    private EconomyResult credit(MutationRequest request, UUID operationId, Currency currency) {
         UUID account = request.account();
         Map<String, BigDecimal> balance = open(account);
         BigDecimal before = balance.getOrDefault(currency.id(), BigDecimal.ZERO);
         BigDecimal after = before.add(request.amount());
         balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.DEPOSIT, account, currency, request.amount(), before, after);
-        return committed(request, currency, after, List.of(txn));
+        return committed(request, operationId, currency, after, List.of(txn));
     }
 
-    private EconomyResult debit(MutationRequest request, Currency currency) {
+    private EconomyResult debit(MutationRequest request, UUID operationId, Currency currency) {
         UUID account = request.account();
         Map<String, BigDecimal> balance = balances.get(account);
         if (balance == null) {
@@ -267,10 +266,10 @@ public final class MockEconomy extends AbstractEconomyProvider
         BigDecimal after = before.subtract(request.amount());
         balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.WITHDRAWAL, account, currency, request.amount(), before, after);
-        return committed(request, currency, after, List.of(txn));
+        return committed(request, operationId, currency, after, List.of(txn));
     }
 
-    private EconomyResult overwrite(MutationRequest request, Currency currency) {
+    private EconomyResult overwrite(MutationRequest request, UUID operationId, Currency currency) {
         UUID account = request.account();
         Map<String, BigDecimal> balance = open(account);
         BigDecimal before = balance.getOrDefault(currency.id(), BigDecimal.ZERO);
@@ -278,10 +277,10 @@ public final class MockEconomy extends AbstractEconomyProvider
         balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.ADMIN_SET, account, currency, after.subtract(before).abs(),
                 before, after);
-        return committed(request, currency, after, List.of(txn));
+        return committed(request, operationId, currency, after, List.of(txn));
     }
 
-    private EconomyResult move(MutationRequest request, Currency currency) {
+    private EconomyResult move(MutationRequest request, UUID operationId, Currency currency) {
         UUID from = request.account();
         UUID to = Objects.requireNonNull(request.counterparty());
         BigDecimal amount = request.amount();
@@ -307,7 +306,7 @@ public final class MockEconomy extends AbstractEconomyProvider
         target.put(currency.id(), toAfter);
         Transaction out = record(request, TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
         Transaction in = record(request, TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
-        return committed(request, currency, fromAfter, List.of(out, in));
+        return committed(request, operationId, currency, fromAfter, List.of(out, in));
     }
 
     /**
@@ -556,9 +555,8 @@ public final class MockEconomy extends AbstractEconomyProvider
                 metadata, Instant.now());
     }
 
-    private static EconomyResult.Success committed(MutationRequest request, Currency currency, BigDecimal newBalance,
-                                                   List<Transaction> entries) {
-        UUID operationId = request.operationId() != null ? request.operationId() : UUID.randomUUID();
+    private static EconomyResult.Success committed(MutationRequest request, UUID operationId, Currency currency,
+                                                   BigDecimal newBalance, List<Transaction> entries) {
         return new EconomyResult.Success(request.account(), currency, newBalance, entries.get(0), entries,
                 operationId, false);
     }

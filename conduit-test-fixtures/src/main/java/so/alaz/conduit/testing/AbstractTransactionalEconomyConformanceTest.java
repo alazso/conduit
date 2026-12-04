@@ -330,7 +330,15 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
                 economy.set(a, money("90.00")).join(),
                 economy.transfer(a, b, money("5.00")).join());
         for (EconomyResult result : plain) {
-            assertThat(success(result).operationId()).as("operation id of %s", result.describe()).isNotNull();
+            EconomyResult.Success fresh = success(result);
+            assertThat(fresh.operationId()).as("operation id of %s", result.describe()).isNotNull();
+            assertThat(economy.findOperation(fresh.operationId()).join())
+                    .as("findOperation for the operation id of %s", result.describe())
+                    .hasValueSatisfying(found -> {
+                        assertThat(found.replayed()).isTrue();
+                        assertThat(found.operationId()).isEqualTo(fresh.operationId());
+                        assertThat(found.entries()).isEqualTo(fresh.entries());
+                    });
         }
 
         for (MutationRequest.Kind kind : MutationRequest.Kind.values()) {
@@ -339,6 +347,24 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
             EconomyResult result = economy.execute(keyed(kind, a, counterparty, "1.00", op)).join();
             assertThat(success(result).operationId()).as("operation id of a keyed %s", kind).isEqualTo(op);
         }
+    }
+
+    @Test
+    void keyed_resubmission_under_the_id_of_an_unkeyed_Success_is_a_replay() {
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "0.00");
+        int historyBefore = historyOf(uuid).size();
+
+        EconomyResult.Success fresh = success(economy.deposit(uuid, money("10.00")).join());
+        EconomyResult.Success replay = success(
+                economy.depositIdempotent(uuid, money("10.00"), fresh.operationId()).join());
+
+        assertThat(fresh.replayed()).isFalse();
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.operationId()).isEqualTo(fresh.operationId());
+        assertThat(replay.entries()).isEqualTo(fresh.entries());
+        assertThat(balanceOf(uuid)).isEqualByComparingTo("10.00");
+        assertThat(historyOf(uuid)).hasSize(historyBefore + 1);
     }
 
     @Test
