@@ -19,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -360,6 +361,62 @@ class PlayerPointsEconomyIntegrityTest {
                             assertThat(rejected.reason()).contains(String.valueOf(Integer.MAX_VALUE));
                         }));
         assertThat(backend.look(account)).isEqualTo(100);
+    }
+
+    @Test
+    void deposit_that_would_take_the_balance_beyond_int_range_is_Rejected_before_give() {
+        UUID account = UUID.randomUUID();
+        AtomicInteger gives = new AtomicInteger();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean give(@NotNull UUID uuid, int amount) {
+                gives.incrementAndGet();
+                return super.give(uuid, amount);
+            }
+        };
+        backend.set(account, Integer.MAX_VALUE - 10);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+
+        assertThat(economy.deposit(account, new BigDecimal("11")).join())
+                .isInstanceOfSatisfying(EconomyResult.Rejected.class, rejected -> {
+                    assertThat(rejected.code()).isEqualTo("playerpoints:out_of_range");
+                    assertThat(rejected.reason()).contains(String.valueOf(Integer.MAX_VALUE));
+                });
+        assertThat(gives).hasValue(0);
+        assertThat(backend.look(account)).isEqualTo(Integer.MAX_VALUE - 10);
+
+        assertThat(economy.deposit(account, TEN).join()).isInstanceOf(EconomyResult.Success.class);
+        assertThat(backend.look(account)).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
+    void transfer_that_would_take_the_recipient_beyond_int_range_is_Rejected_before_pay() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        AtomicInteger pays = new AtomicInteger();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                pays.incrementAndGet();
+                return super.pay(source, target, amount);
+            }
+        };
+        backend.give(from, 1000);
+        backend.set(to, Integer.MAX_VALUE - 500);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+
+        assertThat(economy.transfer(from, to, new BigDecimal("501")).join())
+                .isInstanceOfSatisfying(EconomyResult.Rejected.class, rejected -> {
+                    assertThat(rejected.code()).isEqualTo("playerpoints:out_of_range");
+                    assertThat(rejected.reason()).contains(to.toString());
+                });
+        assertThat(pays).hasValue(0);
+        assertThat(backend.look(from)).isEqualTo(1000);
+        assertThat(backend.look(to)).isEqualTo(Integer.MAX_VALUE - 500);
+
+        assertThat(economy.transfer(from, to, new BigDecimal("500")).join()).isInstanceOf(EconomyResult.Success.class);
+        assertThat(backend.look(from)).isEqualTo(500);
+        assertThat(backend.look(to)).isEqualTo(Integer.MAX_VALUE);
     }
 
     @Test

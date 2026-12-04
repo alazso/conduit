@@ -74,11 +74,16 @@ import java.util.function.Supplier;
  * {@link EconomyResult.Rejected} with the code
  * {@code playerpoints:give_refused}, {@code playerpoints:take_refused} or
  * {@code playerpoints:set_refused}. An amount that does not fit in an
- * {@code int} is {@code Rejected} with {@code playerpoints:out_of_range}
- * before PlayerPoints is called. A deposit, withdrawal or set that throws may
- * have been applied and resolves to {@link EconomyResult.Indeterminate}. An
- * exception thrown by a backend balance read completes the future
- * exceptionally. The live
+ * {@code int}, and a deposit or transfer that would take the credited balance
+ * above {@link Integer#MAX_VALUE}, is {@code Rejected} with
+ * {@code playerpoints:out_of_range} before PlayerPoints is called. A change
+ * made outside the bridge between that check and the call can still make
+ * PlayerPoints refuse the credit, which then answers
+ * {@code playerpoints:give_refused} for a deposit and follows the refused
+ * {@code pay} rule above for a transfer. A deposit, withdrawal or set that
+ * throws may have been applied and resolves to
+ * {@link EconomyResult.Indeterminate}. An exception thrown by a backend balance
+ * read completes the future exceptionally. The live
  * PlayerPoints API reports a failed database read as {@code 0} instead of
  * throwing (see {@link PlayerPointsBackendImpl}).
  *
@@ -94,6 +99,7 @@ public final class PlayerPointsEconomy implements Economy {
     private static final String TAKE_REFUSED = "playerpoints:take_refused";
     private static final String SET_REFUSED = "playerpoints:set_refused";
     private static final String OUT_OF_RANGE = "playerpoints:out_of_range";
+    private static final BigDecimal MAX_POINTS = BigDecimal.valueOf(Integer.MAX_VALUE);
 
     private final PlayerPointsBackend backend;
     private final Executor executor;
@@ -199,6 +205,9 @@ public final class PlayerPointsEconomy implements Economy {
                 return overflow(amount);
             }
             BigDecimal before = balanceOf(uuid);
+            if (exceedsRange(before, amount)) {
+                return overflowingBalance(uuid, before);
+            }
             try {
                 if (!backend.give(uuid, points)) {
                     return new EconomyResult.Rejected(GIVE_REFUSED, "PlayerPoints refused the deposit for " + uuid);
@@ -306,6 +315,9 @@ public final class PlayerPointsEconomy implements Economy {
                 return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
             }
             BigDecimal toBefore = balanceOf(to);
+            if (exceedsRange(toBefore, amount)) {
+                return overflowingBalance(to, toBefore);
+            }
             String transfer = "transfer of " + amount.toPlainString() + " from " + from + " to " + to;
             // pay() is compensated by PlayerPoints, not atomic across both accounts.
             boolean paid;
@@ -370,6 +382,19 @@ public final class PlayerPointsEconomy implements Economy {
     private static EconomyResult overflow(BigDecimal amount) {
         return new EconomyResult.Rejected(OUT_OF_RANGE,
                 "PlayerPoints supports whole-number amounts up to " + Integer.MAX_VALUE + "; got " + amount.toPlainString());
+    }
+
+    /**
+     * @return whether crediting {@code amount} to {@code balance} goes above
+     *         {@link Integer#MAX_VALUE}, which PlayerPoints refuses
+     */
+    private static boolean exceedsRange(BigDecimal balance, BigDecimal amount) {
+        return balance.add(amount).compareTo(MAX_POINTS) > 0;
+    }
+
+    private static EconomyResult overflowingBalance(UUID account, BigDecimal balance) {
+        return new EconomyResult.Rejected(OUT_OF_RANGE, "PlayerPoints balances hold up to " + Integer.MAX_VALUE
+                + "; " + account + " holds " + balance.toPlainString());
     }
 
     private static EconomyResult changedAmount(String operation, UUID account, BigDecimal actual, BigDecimal expected) {

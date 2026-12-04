@@ -190,13 +190,25 @@ class EconomyDispatcherExtensionTest {
 
     @Test
     @SuppressWarnings("deprecation")
-    void builder_metadata_is_carried_into_published_event() {
+    void convenience_call_metadata_from_TransactionContext_is_carried_into_published_event() {
         EconomyResult result = TransactionContext.supplyWith(Map.of("source", "quest-reward"),
                 () -> dispatcher.deposit(alice, new BigDecimal("5.00"))).join();
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
         assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
         assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void builder_request_inside_a_TransactionContext_scope_carries_only_its_own_metadata() {
+        EconomyResult result = TransactionContext.supplyWith(Map.of("source", "quest-reward"),
+                () -> dispatcher.transaction().deposit(alice, new BigDecimal("5.00"))
+                        .metadata("order", "o-1").execute()).join();
+
+        EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
+        assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("order", "o-1"));
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("order", "o-1"));
     }
 
     /** A minimal base-only economy used to exercise the "unsupported interface" guard. */

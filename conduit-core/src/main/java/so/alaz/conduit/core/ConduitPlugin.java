@@ -163,7 +163,9 @@ public final class ConduitPlugin extends JavaPlugin {
     }
 
     /**
-     * Purges the registrations of every plugin that is disabled.
+     * Purges the registrations of every plugin that is disabled. While the
+     * server is stopping, it disarms the unmatched override warning before the
+     * purge, so no provider that leaves at shutdown logs that warning.
      */
     private static final class PluginDisableListener implements Listener {
 
@@ -175,6 +177,9 @@ public final class ConduitPlugin extends JavaPlugin {
 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onPluginDisable(PluginDisableEvent event) {
+            if (event.getPlugin().getServer().isStopping()) {
+                registry.disarmOverrideWarning();
+            }
             registry.purge(event.getPlugin());
         }
     }

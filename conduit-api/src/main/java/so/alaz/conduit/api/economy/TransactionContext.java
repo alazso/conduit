@@ -7,21 +7,24 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Carries economy-scoped audit metadata from a {@link TransactionBuilder} into
- * the Conduit dispatch layer for the synchronous duration of an operation.
+ * Binds economy-scoped audit metadata to the current thread for the synchronous
+ * duration of an action, following the
+ * {@link so.alaz.conduit.api.caller.CallerToken} {@link ScopedValue} pattern.
+ * The value is only observable on the binding thread for the lifetime of the
+ * bound action; continuations on other threads observe an empty map.
  *
- * <p>Mirrors the {@link so.alaz.conduit.api.caller.CallerToken} {@link ScopedValue}
- * pattern: the builder binds the metadata around the synchronous call into the
- * economy, the dispatcher captures it <em>before</em> the async operation
- * starts, and attaches it to the published
- * {@link so.alaz.conduit.api.event.EconomyTransactionEvent}'s transaction. The
- * value is only observable on the binding thread for the lifetime of the bound
- * action; continuations on other threads observe an empty map.
- *
- * <p>This is the channel that makes {@link TransactionBuilder#metadata(String, String)}
- * honoured rather than a silent no-op. It lives in {@code conduit-api} (not
- * {@code conduit-core}) so both the default builder and the runtime dispatcher
- * can reference it without the API depending on the runtime.
+ * <p>The Conduit dispatch layer copies the bound metadata into the
+ * {@link MutationRequest} it builds for a convenience method of a handle (the
+ * base mutation methods, the {@link MultiCurrencyEconomy} overloads and the
+ * {@link TransactionalEconomy} keyed methods), and onto the event copy of a
+ * {@link BankingEconomy#bankDeposit bankDeposit} or
+ * {@link BankingEconomy#bankWithdraw bankWithdraw} entry that has no metadata
+ * of its own. Bound metadata that holds
+ * {@link so.alaz.conduit.api.model.Transaction#NATIVE_TYPE_KEY} makes such a
+ * call throw {@link IllegalArgumentException}. A request built by a
+ * {@link TransactionBuilder} or passed to {@link Economy#execute(MutationRequest)}
+ * carries only its own metadata; a builder takes metadata through
+ * {@link TransactionBuilder#metadata(String, String)}.
  *
  * @deprecated A provider receives metadata in {@link MutationRequest#metadata()}
  *             and must not read it from scoped state. In 0.4.x the Conduit

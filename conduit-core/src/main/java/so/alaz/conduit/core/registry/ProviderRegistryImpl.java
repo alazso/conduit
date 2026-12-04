@@ -49,11 +49,12 @@ import java.util.logging.Logger;
  * once, when it registers, and every economy lookup returns that handle. The
  * handle is retired when the provider is unregistered or its plugin is purged.
  * Every change of the active economy backend publishes one
- * {@link ActiveProviderChangeEvent} carrying handles. Once
- * {@link #armOverrideWarning()} has been called, a configured provider
- * override that matches no registered id while a provider is registered is
- * logged once per distinct value. Any other provider keeps the hierarchy rules
- * of the registered type and publishes no change event.
+ * {@link ActiveProviderChangeEvent} carrying handles. From a call of
+ * {@link #armOverrideWarning()} to a call of {@link #disarmOverrideWarning()},
+ * a configured provider override that matches no registered id while a
+ * provider is registered is logged once per distinct value. Any other provider
+ * keeps the hierarchy rules of the registered type and publishes no change
+ * event.
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
@@ -403,8 +404,9 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
      * such warning is logged. The warning is logged at once when an override
      * is configured, at least one economy provider is registered and none has
      * the override's id, and after that by every later change that leaves the
-     * registry in that state, once per distinct override value ignoring case.
-     * Calling it again logs nothing new.
+     * registry in that state, once per distinct override value ignoring case,
+     * until {@link #disarmOverrideWarning()} is called. Calling it again logs
+     * nothing new.
      */
     public void armOverrideWarning() {
         String warning;
@@ -414,6 +416,16 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
         if (warning != null) {
             logger.warning(warning);
+        }
+    }
+
+    /**
+     * Stop logging the unmatched override warning. No change after this call
+     * logs it, until {@link #armOverrideWarning()} is called again.
+     */
+    public void disarmOverrideWarning() {
+        synchronized (lock) {
+            overrideWarningArmed = false;
         }
     }
 

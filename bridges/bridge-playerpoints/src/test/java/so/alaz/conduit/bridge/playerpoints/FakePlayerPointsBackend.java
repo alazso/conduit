@@ -47,7 +47,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean give(@NotNull UUID uuid, int amount) {
-        if (changesVetoed) {
+        if (changesVetoed || overflows(points.getOrDefault(uuid, 0), amount)) {
             return false;
         }
         points.merge(uuid, amount, Integer::sum);
@@ -82,11 +82,16 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
             return false;
         }
         int fromBalance = points.getOrDefault(from, 0);
-        if (fromBalance < amount) {
+        if (fromBalance < amount || overflows(points.getOrDefault(to, 0), amount)) {
             return false;
         }
         points.put(from, fromBalance - amount);
         points.merge(to, amount, Integer::sum);
         return true;
+    }
+
+    // Mirrors PlayerPoints 3.3.3, which refuses a credit whose int sum wraps negative.
+    private static boolean overflows(int balance, int amount) {
+        return balance + amount < 0;
     }
 }

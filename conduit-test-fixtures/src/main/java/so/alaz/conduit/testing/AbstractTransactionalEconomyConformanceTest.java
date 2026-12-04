@@ -579,6 +579,30 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         });
     }
 
+    @Test
+    void keyed_deposit_and_withdraw_entries_hold_the_one_entry_fresh_and_from_findOperation() {
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "100.00");
+        UUID depositOp = UUID.randomUUID();
+        UUID withdrawOp = UUID.randomUUID();
+
+        EconomyResult.Success deposit = success(economy.execute(
+                keyed(MutationRequest.Kind.DEPOSIT, uuid, null, "10.00", depositOp)).join());
+        EconomyResult.Success withdraw = success(economy.execute(
+                keyed(MutationRequest.Kind.WITHDRAW, uuid, null, "30.00", withdrawOp)).join());
+
+        assertSingleEntry(deposit.entries(), TransactionType.DEPOSIT, uuid, "10.00");
+        assertSingleEntry(withdraw.entries(), TransactionType.WITHDRAWAL, uuid, "30.00");
+        assertThat(economy.findOperation(depositOp).join()).hasValueSatisfying(stored -> {
+            assertSingleEntry(stored.entries(), TransactionType.DEPOSIT, uuid, "10.00");
+            assertThat(stored.entries()).isEqualTo(deposit.entries());
+        });
+        assertThat(economy.findOperation(withdrawOp).join()).hasValueSatisfying(stored -> {
+            assertSingleEntry(stored.entries(), TransactionType.WITHDRAWAL, uuid, "30.00");
+            assertThat(stored.entries()).isEqualTo(withdraw.entries());
+        });
+    }
+
     // --- Restart ---
 
     @Test
@@ -646,6 +670,23 @@ public abstract class AbstractTransactionalEconomyConformanceTest {
         assertThat(entries.get(1).target()).isEqualTo(to);
         assertThat(entries.get(1).amount()).isEqualByComparingTo("30.00");
         assertThat(entries.get(1).currency().id()).isEqualTo(entries.get(0).currency().id());
+    }
+
+    /**
+     * Assert that {@code entries}, without its {@link TransactionType#SYSTEM}
+     * side entries, is the one entry of a deposit or withdraw: its type, its
+     * target, its amount and the provider's default currency.
+     */
+    private void assertSingleEntry(List<Transaction> entries, TransactionType type, UUID account, String amount) {
+        List<Transaction> operationEntries = entries.stream()
+                .filter(entry -> entry.type() != TransactionType.SYSTEM)
+                .toList();
+        assertThat(operationEntries).as("entries of the %s", type).singleElement().satisfies(entry -> {
+            assertThat(entry.type()).isEqualTo(type);
+            assertThat(entry.target()).isEqualTo(account);
+            assertThat(entry.amount()).isEqualByComparingTo(amount);
+            assertThat(entry.currency().id()).isEqualTo(economy.defaultCurrency().id());
+        });
     }
 
     private static void assertSetEntry(List<Transaction> entries, UUID account) {

@@ -256,6 +256,40 @@ class ProviderRegistryEconomyTest {
         });
     }
 
+    @Test
+    void armed_override_warning_is_logged_when_the_overridden_provider_leaves() {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl logged = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
+        Plugin ledger = TestPlugins.named("Ledger");
+        logged.setEconomyProviderOverride("Ledger");
+        logged.register(mock("Ledger"), ledger, ServicePriority.Normal);
+        logged.register(mock("EssentialsX"), TestPlugins.named("ConduitEssentialsX"), ServicePriority.Normal);
+        logged.armOverrideWarning();
+        assertThat(log.records()).isEmpty();
+
+        logged.purge(ledger);
+
+        assertThat(log.records()).singleElement().satisfies(
+                record -> assertThat(record.getMessage()).contains("'Ledger'").contains("'EssentialsX'"));
+    }
+
+    @Test
+    void disarmed_override_warning_is_not_logged_when_the_overridden_provider_leaves() {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl logged = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
+        Plugin ledger = TestPlugins.named("Ledger");
+        logged.setEconomyProviderOverride("Ledger");
+        logged.register(mock("Ledger"), ledger, ServicePriority.Normal);
+        logged.register(mock("EssentialsX"), TestPlugins.named("ConduitEssentialsX"), ServicePriority.Normal);
+        logged.armOverrideWarning();
+
+        logged.disarmOverrideWarning();
+        logged.purge(ledger);
+
+        assertThat(logged.unmatchedOverride()).contains("Ledger");
+        assertThat(log.records()).isEmpty();
+    }
+
     /** Minimal economy whose required API version is configurable. */
     private static final class VersionedEconomy implements Economy {
         private final String name;

@@ -54,14 +54,14 @@ Known limits:
 
 ### PlayerPoints
 
-- **Refusals.** Any plugin can cancel a PlayerPoints change. A refused deposit, withdrawal or `set` answers `Rejected` with `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused`. An amount above 2147483647 answers `Rejected` with `playerpoints:out_of_range` before PlayerPoints is called.
+- **Refusals.** Any plugin can cancel a PlayerPoints change. A refused deposit, withdrawal or `set` answers `Rejected` with `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused`. An amount above 2147483647, and a deposit or transfer that would take the balance it credits above 2147483647, answers `Rejected` with `playerpoints:out_of_range` before PlayerPoints is called. A PlayerPoints command or another plugin that changes the balance between that check and the call can still make PlayerPoints refuse the credit: a deposit then answers `playerpoints:give_refused`, and a transfer follows the `pay` rule below.
 - **Failures.** A deposit, withdrawal or `set` that PlayerPoints fails with an exception may have been applied and answers `Indeterminate`.
 - **Set.** A `set` reads the balance after the write and reports that value, not the requested one.
 - **Listeners.** A listener of the PlayerPoints change event can change the amount PlayerPoints applies without cancelling the change. The bridge reads the balance after a deposit, a withdrawal or a `pay`. When it is not the balance before plus or minus the amount (for a transfer, the source's balance), the change answers `Indeterminate` and the bridge leaves the points as they are. A change made outside the bridge between the change and that read has the same effect.
 - **Transfers.** The bridge reads both balances before PlayerPoints' `pay`. When `pay` answers `false`, the bridge reads both again: both unchanged answers `ProviderError`, anything else, or a read that fails, answers `Indeterminate`. A `pay` that throws answers `Indeterminate`. A completed transfer returns the `TRANSFER_IN` entry only when the recipient's balance after `pay` is its balance before plus the amount. Otherwise a change made outside the bridge landed in between, and the transfer returns the `TRANSFER_OUT` entry alone, so no `TRANSFER_IN` event fires.
 - **Pre-flight.** Not declared, because a veto cannot be known ahead of time. `canDeposit` and `canWithdraw` through Conduit throw `CapabilityNotSupportedException`.
 - **Accounts.** Every UUID has an account with PlayerPoints, so `hasAccount` is always `true`. The points of an account are never reset by the bridge.
-- **Amounts.** Whole numbers up to 2147483647.
+- **Amounts.** Whole numbers up to 2147483647, for an amount and for a balance.
 
 Known limits:
 
