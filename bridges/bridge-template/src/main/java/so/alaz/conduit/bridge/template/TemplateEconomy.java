@@ -15,6 +15,7 @@ import so.alaz.conduit.api.result.EconomyResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -30,8 +31,21 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code MultiCurrencyEconomy}) you can faithfully support, and validate against
  * the shared conformance suites in {@code conduit-test-fixtures}.
  *
- * <p>Safe for concurrent callers: every operation that reads and then writes a
- * balance runs under one monitor.
+ * <p>An account exists when the store holds a record for it.
+ * {@link #createAccount(UUID)} creates one, and so does a first credit (a
+ * deposit or the credit leg of a transfer) and a first set; the opening
+ * balance is zero. A withdrawal or the debit leg of a transfer from an account
+ * with no record answers {@link EconomyResult.AccountNotFound}.
+ * {@code createAccount} for an existing record answers
+ * {@link EconomyResult.Rejected} with the code {@code template:account_exists}.
+ * {@link #deleteAccount(UUID)} succeeds only when the balance is zero and
+ * otherwise answers {@code Rejected} with the code
+ * {@code template:balance_not_zero}. The store keeps no display name, so
+ * {@link #renameAccount(UUID, String)} answers {@link EconomyResult.Unsupported}.
+ *
+ * <p>Safe for concurrent callers: every operation that changes a balance or an
+ * account record runs while holding the monitor of this instance, so no change
+ * can land between the read and the write of another.
  */
 public final class TemplateEconomy implements Economy {
 
@@ -49,6 +63,11 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
+    public @NotNull String requiredApiVersion() {
+        return "1.1";
+    }
+
+    @Override
     public @NotNull Set<Capability> capabilities() {
         return EnumSet.of(Capability.ECONOMY_OFFLINE_PLAYERS, Capability.ECONOMY_FRACTIONAL_BALANCES);
     }
@@ -60,22 +79,29 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        balances.putIfAbsent(uuid, BigDecimal.ZERO);
-        return done(success(uuid, balances.get(uuid), null));
+        if (balances.putIfAbsent(uuid, BigDecimal.ZERO) != null) {
+            return done(new EconomyResult.Rejected("template:account_exists", "An account already exists for " + uuid));
+        }
+        return done(success(uuid, BigDecimal.ZERO, null));
     }
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        BigDecimal last = balances.remove(uuid);
-        if (last == null) {
+        BigDecimal balance = balances.get(uuid);
+        if (balance == null) {
             return done(new EconomyResult.AccountNotFound(uuid));
         }
-        return done(success(uuid, last, null));
+        if (balance.signum() != 0) {
+            return done(new EconomyResult.Rejected("template:balance_not_zero",
+                    "The account of " + uuid + " still holds a balance"));
+        }
+        balances.remove(uuid);
+        return done(success(uuid, BigDecimal.ZERO, null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return done(success(uuid, balances.getOrDefault(uuid, BigDecimal.ZERO), null));
+        return done(new EconomyResult.Unsupported("account rename"));
     }
 
     @Override
@@ -123,7 +149,10 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
+        BigDecimal before = balances.get(uuid);
+        if (before == null) {
+            return done(new EconomyResult.AccountNotFound(uuid));
+        }
         if (before.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(before, amount, currency));
         }
@@ -138,9 +167,11 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+        BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
         balances.put(uuid, amount);
-        return done(success(uuid, amount, null));
+        return done(success(uuid, amount,
+                txn(TransactionType.ADMIN_SET, uuid, amount.subtract(before).abs(), before, amount)));
     }
 
     @Override
@@ -148,14 +179,21 @@ public final class TemplateEconomy implements Economy {
         if (from.equals(to)) {
             throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
-        BigDecimal fromBefore = balances.getOrDefault(from, BigDecimal.ZERO);
+        BigDecimal fromBefore = balances.get(from);
+        if (fromBefore == null) {
+            return done(new EconomyResult.AccountNotFound(from));
+        }
         if (fromBefore.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
         }
         BigDecimal fromAfter = fromBefore.subtract(amount);
+        BigDecimal toBefore = balances.getOrDefault(to, BigDecimal.ZERO);
+        BigDecimal toAfter = toBefore.add(amount);
         balances.put(from, fromAfter);
-        balances.put(to, balances.getOrDefault(to, BigDecimal.ZERO).add(amount));
-        return done(success(from, fromAfter, txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter)));
+        balances.put(to, toAfter);
+        Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter);
+        Transaction in = txn(TransactionType.TRANSFER_IN, to, amount, toBefore, toAfter);
+        return done(new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false));
     }
 
     @Override

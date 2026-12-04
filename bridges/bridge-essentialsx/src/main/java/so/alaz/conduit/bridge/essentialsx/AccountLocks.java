@@ -12,11 +12,12 @@ import java.util.function.Supplier;
  * Per-account serialization for the EssentialsX bridge.
  *
  * <p>EssentialsX exposes no transactional API, so every balance change is a
- * read-modify-write. Because the bridge dispatches those writes onto a
- * multi-threaded async executor, concurrent operations on the same account would
- * otherwise race (lost updates, overdraft). Each operation runs under the
- * account's lock; two-account operations (transfer) acquire both locks in
- * {@link UUID#compareTo(UUID) UUID order} to avoid deadlock.
+ * read-modify-write. Each operation of the bridge runs under the account's
+ * lock, so two operations of the bridge on one account never interleave
+ * (no lost update, no overdraft), whatever threads the write executor runs them
+ * on; two-account operations (transfer) acquire both locks in
+ * {@link UUID#compareTo(UUID) UUID order} to avoid deadlock. A change the host
+ * makes without the bridge does not take these locks.
  *
  * <p>Locks are created lazily and retained per UUID; the map is bounded in
  * practice by the number of distinct accounts the server touches.

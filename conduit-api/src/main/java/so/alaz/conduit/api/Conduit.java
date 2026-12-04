@@ -1,6 +1,7 @@
 package so.alaz.conduit.api;
 
 import org.bukkit.OfflinePlayer;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
@@ -28,15 +29,38 @@ import java.util.function.Consumer;
 public final class Conduit {
 
     /**
-     * The {@code major.minor} version of the Conduit API this runtime ships.
-     * Providers declare a minimum via {@link Economy#requiredApiVersion()}; the
-     * registry rejects providers requiring a newer API than this.
+     * The {@code major.minor} contract version of the Conduit API. Providers
+     * declare a minimum via {@link Economy#requiredApiVersion()}; the registry
+     * compares major and minor and rejects a provider that requires a newer
+     * contract than the running one.
+     *
+     * <p>This is a compile-time constant, so javac inlines it into code compiled
+     * against it: in a provider it holds the version the provider was compiled
+     * against, not the version of the running Conduit. Use
+     * {@link #runtimeApiVersion()} for the running version.
      */
-    public static final String API_VERSION = "1.0";
+    public static final String API_VERSION = "1.1";
 
     private static volatile ProviderRegistry registry;
 
     private Conduit() {
+    }
+
+    /**
+     * The {@code major.minor} contract version of the running Conduit. This is a
+     * method, so the value comes from the Conduit runtime loaded in the JVM and
+     * is never inlined into the caller.
+     *
+     * <p>A provider compiled against contract 1.1 calls this first in
+     * {@code onEnable}, inside a handler that treats {@link LinkageError} as
+     * "Conduit too old" (on a runtime older than 1.1 the method does not exist),
+     * and touches a 1.1 type only after it returns.
+     *
+     * @return the running contract version, for example {@code "1.1"}
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    public static @NotNull String runtimeApiVersion() {
+        return API_VERSION;
     }
 
     /**
@@ -78,15 +102,37 @@ public final class Conduit {
     }
 
     /**
-     * Order-insensitive provider consumption; preferred over {@link #getEconomy()}
-     * in {@code onEnable()}.
+     * Run {@code consumer} once with the provider for {@code service}, now if
+     * one is present, otherwise when one becomes present (single-shot). The
+     * handle it receives is never replaced; after its backend leaves it is
+     * retired. Use {@link #subscribeProvider} to keep a current handle.
      *
      * @param service  the service type of interest
      * @param consumer the consumer of the provider
      * @param <T>      the service type
+     * @see ProviderRegistry#whenProviderAvailable(Class, Consumer)
      */
     public static <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer) {
         getRegistry().whenProviderAvailable(service, consumer);
+    }
+
+    /**
+     * Keep {@code consumer} supplied with the current economy handle: it runs
+     * now if a provider is present, and again after every change of the active
+     * provider. The subscription is removed when {@code plugin} is disabled.
+     *
+     * @param service  {@link Economy} or one of its extension interfaces
+     * @param plugin   the subscribing plugin
+     * @param consumer the consumer of each handle
+     * @param <T>      the service type
+     * @throws IllegalStateException if the Conduit runtime is not initialised,
+     *                               or {@code plugin} is not enabled
+     * @see ProviderRegistry#subscribeProvider(Class, Plugin, Consumer)
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    public static <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin,
+                                                             @NotNull Consumer<T> consumer) {
+        getRegistry().subscribeProvider(service, plugin, consumer);
     }
 
     // --- Convenience surface (experimental) ---------------------------------
@@ -122,11 +168,15 @@ public final class Conduit {
      * <p><strong>No provider:</strong> returns a completed future carrying
      * {@link EconomyResult.ProviderError} (soft), so {@code thenAccept} still runs.
      *
-     * <p><strong>Validation:</strong> a {@code null}, negative, zero, or
-     * scale-overflowing {@code amount} throws {@link IllegalArgumentException}
-     * <em>synchronously</em> at this call — before the future exists, exactly as
-     * {@link Economy#deposit(UUID, BigDecimal, String)} does. It is not delivered
-     * via {@code exceptionally}.
+     * <p><strong>Validation:</strong> exactly as on
+     * {@link Economy#deposit(UUID, BigDecimal, String)}. A {@code null},
+     * negative, or zero {@code amount} throws {@link IllegalArgumentException}
+     * <em>synchronously</em> at this call, before the future exists, and is not
+     * delivered via {@code exceptionally}. An amount above the ceiling or with
+     * more decimal places than the provider's currency throws the same way,
+     * unless the provider has left the registry since it was resolved, which
+     * answers {@code Rejected(provider_retired)}; see the amount semantics of
+     * {@link Economy}.
      *
      * @param account the account to credit
      * @param amount  the positive magnitude to deposit

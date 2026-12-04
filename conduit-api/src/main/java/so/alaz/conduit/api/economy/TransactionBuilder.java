@@ -14,21 +14,20 @@ import java.util.concurrent.CompletableFuture;
  * Fluent builder for a single economy operation.
  *
  * <p>Obtain one via {@link Economy#transaction()}. Exactly one of
- * {@link #withdraw}, {@link #deposit}, or {@link #transfer} must be configured
- * before {@link #execute()}.
+ * {@link #withdraw}, {@link #deposit}, {@link #set} or {@link #transfer} must be
+ * configured before {@link #execute()}.
  *
  * <h3>Optional refinements</h3>
- * <ul>
- *   <li>{@link #currency(Currency)} targets a non-default currency; the bound
- *       economy must be a {@link MultiCurrencyEconomy} or {@link #execute()}
- *       fails fast with {@link IllegalStateException}.</li>
- *   <li>{@link #idempotencyKey(UUID)} makes execution idempotent; the bound
- *       economy must be a {@link TransactionalEconomy} or {@link #execute()}
- *       fails fast with {@link IllegalStateException}.</li>
- *   <li>{@link #metadata(String, String)} attaches economy-scoped audit tags
- *       that are carried into the published transaction event (not a silent
- *       no-op).</li>
- * </ul>
+ * {@link #currency(Currency)}, {@link #reason(String)},
+ * {@link #metadata(String, String)}, {@link #actor(UUID)} and
+ * {@link #idempotencyKey(UUID)} compose freely. {@link #execute()} builds one
+ * {@link MutationRequest} from the operation and every refinement and submits
+ * it through {@link Economy#execute(MutationRequest)} of the bound economy, with
+ * the caller from {@link so.alaz.conduit.api.caller.CallerToken#current()}.
+ * Without {@link #currency(Currency)} the request is in the bound economy's
+ * {@link Economy#defaultCurrency()}. A combination the provider cannot serve
+ * resolves to an {@link EconomyResult.Unsupported} or
+ * {@link EconomyResult.CurrencyNotSupported} answer, not an exception.
  */
 @ApiStatus.AvailableSince("1.0.0")
 public interface TransactionBuilder {
@@ -52,7 +51,19 @@ public interface TransactionBuilder {
     @NotNull TransactionBuilder deposit(@NotNull UUID uuid, @NotNull BigDecimal amount);
 
     /**
-     * Configure an atomic transfer.
+     * Configure an administrative overwrite of the balance.
+     *
+     * @param uuid   the account to overwrite
+     * @param amount the new balance; zero or greater
+     * @return this builder
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    @NotNull TransactionBuilder set(@NotNull UUID uuid, @NotNull BigDecimal amount);
+
+    /**
+     * Configure a transfer. It is atomic only on a provider that declares
+     * {@link so.alaz.conduit.api.capability.Capability#ECONOMY_ATOMIC_TRANSFER};
+     * see {@link Economy#transfer(UUID, UUID, BigDecimal)}.
      *
      * @param from   the source account
      * @param to     the destination account
@@ -70,7 +81,18 @@ public interface TransactionBuilder {
     @NotNull TransactionBuilder reason(@NotNull String reason);
 
     /**
-     * Attach an economy-scoped audit tag. Tags are carried into the published
+     * Name the player on whose behalf the operation runs. The actor travels in
+     * the request and is recorded on the provider's entries.
+     *
+     * @param actor the acting player's UUID
+     * @return this builder
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    @NotNull TransactionBuilder actor(@NotNull UUID actor);
+
+    /**
+     * Attach an economy-scoped audit tag. Tags travel in the request's metadata
+     * and are carried into the published
      * {@link so.alaz.conduit.api.event.EconomyTransactionEvent}'s transaction.
      *
      * @param key   the tag key
@@ -88,8 +110,8 @@ public interface TransactionBuilder {
     @NotNull TransactionBuilder currency(@NotNull Currency currency);
 
     /**
-     * Make execution idempotent under the given key. Requires the bound economy
-     * to implement {@link TransactionalEconomy}.
+     * Make execution idempotent under the given key. A provider that is not a
+     * {@link TransactionalEconomy} answers {@code Unsupported("idempotency")}.
      *
      * @param operationId the idempotency key
      * @return this builder
@@ -97,21 +119,23 @@ public interface TransactionBuilder {
     @NotNull TransactionBuilder idempotencyKey(@NotNull UUID operationId);
 
     /**
-     * Execute the configured operation.
+     * Build one {@link MutationRequest} and submit it through
+     * {@link Economy#execute(MutationRequest)} of the bound economy.
      *
      * @return a future completing with the economy result
-     * @throws IllegalStateException if no operation was configured, or a
-     *                               refinement was requested that the bound
-     *                               economy cannot satisfy
+     * @throws IllegalStateException    if no operation was configured
+     * @throws IllegalArgumentException if the amount is null, the request
+     *                                  violates an invariant of
+     *                                  {@link MutationRequest}, or the bound
+     *                                  economy refuses its amount
      */
     @NotNull CompletableFuture<EconomyResult> execute();
 
     /**
      * Create a builder bound to the given economy. Equivalent to
      * {@link Economy#transaction()}; exposed so the runtime can bind a builder to
-     * the outward-facing (dispatch-decorated) economy handle, ensuring the
-     * {@link #currency(Currency)} / {@link #idempotencyKey(UUID)} capability
-     * guards reflect the provider's real interfaces rather than the decorator's.
+     * the outward-facing (dispatch-decorated) economy handle, so that
+     * {@link #execute()} submits through that handle.
      *
      * @param economy the economy to bind the builder to
      * @return a fresh builder

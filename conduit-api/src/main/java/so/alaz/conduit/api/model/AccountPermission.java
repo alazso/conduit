@@ -18,7 +18,7 @@ public enum AccountPermission {
     WITHDRAW,
     /** Can transfer funds out of the account. */
     TRANSFER,
-    /** Full owner rights — implies all others. */
+    /** Full owner rights; implies all others. */
     OWNER,
     /** Shorthand for all permissions. Useful for granting full access without OWNER semantics. */
     ALL;

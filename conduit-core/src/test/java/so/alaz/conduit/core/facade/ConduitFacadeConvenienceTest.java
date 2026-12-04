@@ -19,6 +19,8 @@ import so.alaz.conduit.testing.MockEconomy;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -31,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * exercised through a real {@link ProviderRegistryImpl} (so the dispatch-decorated
  * handle, with its synchronous amount validation, is on the path). The facade
  * lives in {@code conduit-api}, but it can only be meaningfully tested where a
- * registry and {@link MockEconomy} coexist — i.e. {@code conduit-core} test scope.
+ * registry and {@link MockEconomy} coexist, that is {@code conduit-core} test scope.
  * Coverage of the api class does not affect core's JaCoCo gate, which measures
  * core's own compiled classes only.
  */
@@ -54,9 +56,24 @@ class ConduitFacadeConvenienceTest {
     }
 
     private void registerEconomy() {
-        registry.register(Economy.class,
-                MockEconomy.builder().name("Mock").withCurrency("coins", "$", 2).build(),
+        registry.register(MockEconomy.builder().name("Mock").withCurrency("coins", "$", 2).build(),
                 plugin, ServicePriority.Normal);
+    }
+
+    @Test
+    void subscribeProvider_forwards_to_the_registry() {
+        List<Economy> seen = new ArrayList<>();
+        Conduit.subscribeProvider(Economy.class, plugin, seen::add);
+        assertThat(seen).isEmpty();
+
+        registerEconomy();
+
+        assertThat(seen).containsExactly(registry.requireProvider(Economy.class));
+
+        registry.purge(plugin);
+        registerEconomy();
+
+        assertThat(seen).hasSize(1);
     }
 
     @Test
@@ -115,6 +132,7 @@ class ConduitFacadeConvenienceTest {
         registerEconomy();
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
+        Conduit.getEconomy().set(from, BigDecimal.ZERO).join();
 
         EconomyResult result = Conduit.transfer(from, to, new BigDecimal("25.00"), "gift").join();
 
@@ -180,7 +198,7 @@ class ConduitFacadeConvenienceTest {
         UUID account = UUID.randomUUID();
 
         // Negative magnitude and scale-overflow both fail at the call boundary,
-        // before any future exists — not delivered via exceptionally().
+        // before any future exists, not delivered via exceptionally().
         assertThatThrownBy(() -> Conduit.deposit(account, new BigDecimal("-5.00"), "reward"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Conduit.deposit(account, new BigDecimal("1.234"), "reward"))

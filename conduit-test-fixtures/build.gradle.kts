@@ -18,6 +18,7 @@ dependencies {
 
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
 
+    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

@@ -6,12 +6,15 @@ import org.jetbrains.annotations.NotNull;
 
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.economy.Economy;
-import so.alaz.conduit.api.registry.ProviderInfo;
+
+import java.util.List;
 
 /**
- * {@code /economies} — discovers every registered economy from the registry and
- * reports its name and currency, so the server owner knows which names are valid
- * to put in {@code config.yml}. Also shows which economy this shop currently uses.
+ * {@code /economies}: lists every registered economy with
+ * {@code getProviders(Economy.class)} and reports its id and currency, so the
+ * server owner knows which ids are valid to put in {@code config.yml}. Also
+ * shows whether the configured id resolves with {@code getProvider(String)} and
+ * which economy this shop currently uses.
  */
 final class EconomiesCommand extends Command {
 
@@ -26,28 +29,30 @@ final class EconomiesCommand extends Command {
 
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String label, @NotNull String[] args) {
-        ProviderInfo<Economy> info = Conduit.getRegistry().getProviderInfo(Economy.class);
-        if (info.allProviders().isEmpty()) {
+        List<Economy> economies = Conduit.getRegistry().getProviders(Economy.class);
+        if (economies.isEmpty()) {
             sender.sendMessage(ConduitShopPlugin.error("No economies are registered."));
             return true;
         }
 
-        Economy active = info.activeProvider().orElse(null);
+        String active = plugin.activeEconomy().map(Economy::getName).orElse("");
         sender.sendMessage(ConduitShopPlugin.info("Registered economies (priority order):"));
-        for (Economy economy : info.allProviders()) {
-            String marker = economy.equals(active) ? " (active)" : "";
+        for (Economy economy : economies) {
+            String marker = economy.getName().equalsIgnoreCase(active) ? " (active)" : "";
             sender.sendMessage(ConduitShopPlugin.info("  - " + economy.getName()
-                    + " — currency " + economy.defaultCurrency().id()
+                    + ": currency " + economy.defaultCurrency().id()
                     + ", e.g. " + economy.format(ConduitShopPlugin.ITEM_PRICE) + marker));
         }
 
         String configured = plugin.configuredEconomyName();
-        String configuredLabel = configured.isEmpty() ? "auto (active provider)" : configured;
+        boolean auto = configured.isEmpty() || configured.equalsIgnoreCase("auto");
+        String configuredLabel = auto ? "auto (active provider)"
+                : configured + (Conduit.getRegistry().getProvider(configured).isPresent() ? "" : " (not registered)");
         String usingNow = plugin.resolveConfiguredEconomy().map(Economy::getName).orElse("none");
         sender.sendMessage(ConduitShopPlugin.info(
                 "Shop config economy = " + configuredLabel + "; charging via: " + usingNow));
         sender.sendMessage(ConduitShopPlugin.info(
-                "Server owner: set 'economy' in this plugin's config.yml to one of the names above."));
+                "Server owner: set 'economy' in this plugin's config.yml to one of the ids above."));
         return true;
     }
 }

@@ -2,6 +2,10 @@ package so.alaz.conduit.core;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -31,12 +35,16 @@ public final class ConduitPlugin extends JavaPlugin {
     private static final URI LATEST_RELEASE_ENDPOINT =
             URI.create("https://api.github.com/repos/alazso/conduit/releases/latest");
 
+    /** Value of {@code metrics.enabled} when the config file does not set it. */
+    static final boolean METRICS_DEFAULT = true;
+
     private InterceptorBus interceptors;
     private ProviderRegistryImpl registry;
     private SchedulerAdapter scheduler;
     private EventPublisher eventPublisher;
     private MetricsService metrics;
     private ConduitCommand command;
+    private ConduitPlaceholderExpansion placeholders;
 
     @Override
     public void onEnable() {
@@ -44,10 +52,11 @@ public final class ConduitPlugin extends JavaPlugin {
 
         this.scheduler = new SchedulerAdapterImpl(this);
         this.eventPublisher = new BukkitEventPublisher(getServer(), scheduler);
-        this.interceptors = new InterceptorBus();
-        this.registry = new ProviderRegistryImpl(eventPublisher, interceptors);
+        this.interceptors = new InterceptorBus(getLogger());
+        this.registry = new ProviderRegistryImpl(eventPublisher, interceptors, getLogger());
 
         Conduit.init(registry);
+        getServer().getPluginManager().registerEvents(new PluginDisableListener(registry), this);
 
         applyProviderOverride();
         registerCommand();
@@ -57,7 +66,7 @@ public final class ConduitPlugin extends JavaPlugin {
 
         getComponentLogger().info(Component.text("Conduit ", NamedTextColor.GREEN)
                 .append(Component.text(getPluginMeta().getVersion(), NamedTextColor.AQUA))
-                .append(Component.text(" enabled — economy abstraction ready.", NamedTextColor.GREEN)));
+                .append(Component.text(" enabled, economy abstraction ready.", NamedTextColor.GREEN)));
     }
 
     @Override
@@ -66,6 +75,7 @@ public final class ConduitPlugin extends JavaPlugin {
             metrics.shutdown();
         }
         unregisterCommand();
+        unregisterPlaceholders();
         Conduit.shutdown();
     }
 
@@ -91,12 +101,23 @@ public final class ConduitPlugin extends JavaPlugin {
         }
         ConduitPlaceholderExpansion expansion = new ConduitPlaceholderExpansion(getPluginMeta().getVersion());
         expansion.register();
+        this.placeholders = expansion;
         getComponentLogger().info(Component.text("Registered PlaceholderAPI expansion.", NamedTextColor.GREEN));
+    }
+
+    private void unregisterPlaceholders() {
+        if (placeholders == null) {
+            return;
+        }
+        placeholders.unregister();
+        placeholders = null;
     }
 
     private void applyProviderOverride() {
         String override = getConfig().getString("economy.provider-override", "").trim();
         registry.setEconomyProviderOverride(override.isEmpty() ? null : override);
+        // A global task scheduled during startup runs on the first server tick, after every plugin has enabled.
+        scheduler.runGlobal(registry::armOverrideWarning);
         if (!override.isEmpty()) {
             getComponentLogger().info(Component.text("Economy provider override active: '", NamedTextColor.AQUA)
                     .append(Component.text(override, NamedTextColor.WHITE))
@@ -105,7 +126,7 @@ public final class ConduitPlugin extends JavaPlugin {
     }
 
     private void startMetrics() {
-        if (!getConfig().getBoolean("metrics.enabled", false)) {
+        if (!getConfig().getBoolean("metrics.enabled", METRICS_DEFAULT)) {
             return;
         }
         this.metrics = new MetricsService(this, registry,
@@ -139,5 +160,27 @@ public final class ConduitPlugin extends JavaPlugin {
      */
     public @NotNull SchedulerAdapter scheduler() {
         return scheduler;
+    }
+
+    /**
+     * Purges the registrations of every plugin that is disabled. While the
+     * server is stopping, it disarms the unmatched override warning before the
+     * purge, so no provider that leaves at shutdown logs that warning.
+     */
+    private static final class PluginDisableListener implements Listener {
+
+        private final ProviderRegistryImpl registry;
+
+        PluginDisableListener(ProviderRegistryImpl registry) {
+            this.registry = registry;
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPluginDisable(PluginDisableEvent event) {
+            if (event.getPlugin().getServer().isStopping()) {
+                registry.disarmOverrideWarning();
+            }
+            registry.purge(event.getPlugin());
+        }
     }
 }

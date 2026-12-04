@@ -1,6 +1,6 @@
 val paperApiVersion: String by rootProject.extra
 
-description = "Example Conduit 'points' economy provider — a second provider for Case B testing."
+description = "Example Conduit 'points' economy provider, a second provider for Case B testing."
 
 dependencies {
     compileOnly(project(":conduit-api"))

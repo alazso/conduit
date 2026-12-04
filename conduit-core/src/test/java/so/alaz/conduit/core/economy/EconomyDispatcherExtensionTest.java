@@ -5,27 +5,35 @@ import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.capability.Capability;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.economy.LeaderboardEconomy;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.event.EconomyAccountEvent;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
+import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.model.AccountEventType;
 import so.alaz.conduit.api.model.Currency;
+import so.alaz.conduit.api.model.RankedBalance;
 import so.alaz.conduit.api.model.SimpleCurrency;
+import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.testing.MockEconomy;
 
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * Covers the dispatcher's totality over the extension interfaces, the two-leg
@@ -67,14 +75,16 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
-    void transfer_in_event_carries_real_recipient_balance() {
-        dispatcher.transfer(alice, bob, new BigDecimal("40.00")).join();
+    void transfer_in_event_is_the_provider_entry() {
+        EconomyResult result = dispatcher.transfer(alice, bob, new BigDecimal("40.00")).join();
 
+        Transaction providerEntry = ((EconomyResult.Success) result).entries().get(1);
         EconomyTransactionEvent in = events.ofType(EconomyTransactionEvent.class).stream()
                 .filter(e -> e.getTransaction().type() == TransactionType.TRANSFER_IN)
                 .findFirst().orElseThrow();
-        assertThat(in.getTransaction().balanceAfter()).isEqualByComparingTo("40.00");
+        assertThat(in.getTransaction()).isEqualTo(providerEntry);
         assertThat(in.getTransaction().balanceBefore()).isEqualByComparingTo("0.00");
+        assertThat(in.getTransaction().balanceAfter()).isEqualByComparingTo("40.00");
     }
 
     @Test
@@ -98,9 +108,19 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
-    void idempotent_deposit_does_not_publish_transaction_event() {
-        dispatcher.depositIdempotent(alice, new BigDecimal("10.00"), UUID.randomUUID()).join();
-        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    void fresh_keyed_success_publishes_one_event_per_entry() {
+        UUID deposit = UUID.randomUUID();
+        UUID transfer = UUID.randomUUID();
+
+        dispatcher.depositIdempotent(alice, new BigDecimal("10.00"), deposit).join();
+        dispatcher.transferIdempotent(alice, bob, new BigDecimal("5.00"), transfer).join();
+
+        assertThat(events.ofType(EconomyTransactionEvent.class))
+                .extracting(e -> e.getTransaction().type(), EconomyTransactionEvent::getOperationId)
+                .containsExactly(
+                        tuple(TransactionType.DEPOSIT, deposit),
+                        tuple(TransactionType.TRANSFER_OUT, transfer),
+                        tuple(TransactionType.TRANSFER_IN, transfer));
     }
 
     @Test
@@ -129,6 +149,37 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
+    void leaderboard_currency_overload_forwards_the_provider_currency_and_fails_when_retired() {
+        Currency coins = SimpleCurrency.ofDefault("coins", "$", 2);
+        RankedBalance top = new RankedBalance(1, alice, coins, new BigDecimal("100.00"));
+        List<Currency> ranked = new CopyOnWriteArrayList<>();
+        LeaderboardEconomy provider = (LeaderboardEconomy) Proxy.newProxyInstance(
+                LeaderboardEconomy.class.getClassLoader(), new Class<?>[]{LeaderboardEconomy.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName" -> "Ranks";
+                    case "defaultCurrency" -> coins;
+                    case "getTopBalances" -> {
+                        if (args.length == 3) {
+                            ranked.add((Currency) args[0]);
+                        }
+                        yield CompletableFuture.completedFuture(List.of(top));
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        EconomyDispatcher d = new EconomyDispatcher(provider, new InterceptorBus(), events);
+
+        List<RankedBalance> served = d.getTopBalances(new SimpleCurrency("coins", "Coin", "Coins", "c", 2, true), 0, 5).join();
+        CompletableFuture<List<RankedBalance>> unknown = d.getTopBalances(GEMS, 0, 5);
+        d.retire();
+        CompletableFuture<List<RankedBalance>> retired = d.getTopBalances(coins, 0, 5);
+
+        assertThat(served).containsExactly(top);
+        assertThat(ranked).singleElement().isSameAs(coins);
+        assertThatThrownBy(unknown::join).hasCauseInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(retired::join).hasCauseInstanceOf(ProviderNotFoundException.class);
+    }
+
+    @Test
     void unsupported_extension_interface_fails_loudly() {
         Economy plain = new PlainEconomy();
         EconomyDispatcher d = new EconomyDispatcher(plain, new InterceptorBus(), events);
@@ -138,12 +189,26 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
-    void builder_metadata_is_carried_into_published_event() {
-        TransactionContext.supplyWith(Map.of("source", "quest-reward"),
+    @SuppressWarnings("deprecation")
+    void convenience_call_metadata_from_TransactionContext_is_carried_into_published_event() {
+        EconomyResult result = TransactionContext.supplyWith(Map.of("source", "quest-reward"),
                 () -> dispatcher.deposit(alice, new BigDecimal("5.00"))).join();
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
-        assertThat(event.getTransaction().metadata()).containsEntry("source", "quest-reward");
+        assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void builder_request_inside_a_TransactionContext_scope_carries_only_its_own_metadata() {
+        EconomyResult result = TransactionContext.supplyWith(Map.of("source", "quest-reward"),
+                () -> dispatcher.transaction().deposit(alice, new BigDecimal("5.00"))
+                        .metadata("order", "o-1").execute()).join();
+
+        EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
+        assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("order", "o-1"));
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEqualTo(Map.of("order", "o-1"));
     }
 
     /** A minimal base-only economy used to exercise the "unsupported interface" guard. */

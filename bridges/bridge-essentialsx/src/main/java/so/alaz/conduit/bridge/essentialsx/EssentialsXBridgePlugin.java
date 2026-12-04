@@ -8,20 +8,37 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 
 import java.util.concurrent.Executor;
 
 /**
  * Registers the {@link EssentialsXEconomy} provider with the Conduit registry
  * when both Conduit and EssentialsX are present.
+ *
+ * <p>The bridge is compiled against contract 1.1. {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the bridge before any 1.1 type is
+ * used. Registration is the last step of {@code onEnable} and unregistration
+ * the first step of {@code onDisable}. {@code onDisable} then runs the balance
+ * changes still waiting for a tick, on the disabling thread, because the
+ * scheduler drops the tasks of a disabled plugin.
  */
 public final class EssentialsXBridgePlugin extends JavaPlugin {
 
     private EssentialsXEconomy economy;
+    private HostThreadExecutor writes;
 
     @Override
     public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getComponentLogger().error(Component.text(
+                    "Conduit 0.4.0 or later (contract 1.1) is required; the Conduit EssentialsX bridge will not register.",
+                    NamedTextColor.RED));
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         Plugin essPlugin = getServer().getPluginManager().getPlugin("Essentials");
         if (!(essPlugin instanceof IEssentials essentials)) {
             getComponentLogger().error(Component.text(
@@ -38,18 +55,24 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
             return;
         }
 
-        Executor asyncExecutor = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
-        this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), asyncExecutor);
+        Executor reads = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
+        this.writes = new HostThreadExecutor(getServer()::isPrimaryThread,
+                task -> getServer().getGlobalRegionScheduler().execute(this, task));
+        getServer().getPluginManager().registerEvents(new HostBalanceChangeListener(writes), this);
+        this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), reads, writes);
 
-        Conduit.getRegistry().register(Economy.class, economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
-                "Registered EssentialsX economy provider with Conduit.", NamedTextColor.GREEN));
+                "Registering the EssentialsX economy provider with Conduit.", NamedTextColor.GREEN));
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
     }
 
     @Override
     public void onDisable() {
         if (economy != null) {
-            Conduit.getRegistry().unregister(Economy.class, economy);
+            Conduit.getRegistry().unregister(economy);
+        }
+        if (writes != null) {
+            writes.close();
         }
     }
 }

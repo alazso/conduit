@@ -6,23 +6,26 @@ val paperApiVersion: String by rootProject.extra
 val junitVersion: String by rootProject.extra
 val assertjVersion: String by rootProject.extra
 val faststatsVersion: String by rootProject.extra
+val taffyTestVersion: String by rootProject.extra
 
-description = "Conduit runtime — provider registry, dispatch, events, commands, ops."
+description = "Conduit runtime: provider registry, dispatch, events, commands, ops."
 
 dependencies {
     api(project(":conduit-api"))
 
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
-    // Optional soft dependencies — guarded at runtime via class presence checks.
+    // Optional soft dependencies, guarded at runtime via class presence checks.
     compileOnly("me.clip:placeholderapi:2.11.6")
     // FastStats is shaded into the plugin jar (see shadowJar relocation below), so
     // it is always present at runtime without a separate install.
     implementation("dev.faststats.metrics:bukkit:$faststatsVersion")
 
     testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation("me.clip:placeholderapi:2.11.6")
     testImplementation(project(":conduit-test-fixtures"))
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("org.assertj:assertj-core:$assertjVersion")
+    testImplementation("so.alaz.taffy:taffy-test:$taffyTestVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -36,7 +39,7 @@ tasks.named<ProcessResources>("processResources") {
 
 // Conduit ships as a single installable plugin jar. Paper isolates plugin
 // classloaders, so the API classes the runtime (and dependent bridges) load must
-// live inside this jar — bundle conduit-api's compiled output here.
+// live inside this jar, so conduit-api's compiled output is bundled here.
 val conduitApiJar = project(":conduit-api").tasks.named<Jar>("jar")
 
 // The shadow jar is the sole deliverable: it bundles conduit-api's classes and

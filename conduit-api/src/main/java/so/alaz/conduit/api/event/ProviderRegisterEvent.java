@@ -8,7 +8,9 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 /**
- * Fired when a new provider registers for a service.
+ * Fired when a new provider registers for a service. It carries the raw
+ * provider instance, not a registry handle; an economy provider is reported
+ * under the service type {@code Economy}.
  *
  * @param <T> the service type
  */
@@ -43,7 +45,7 @@ public class ProviderRegisterEvent<T> extends Event {
     }
 
     /**
-     * @return the provider instance
+     * @return the raw provider instance
      */
     public @NotNull T getProvider() {
         return provider;

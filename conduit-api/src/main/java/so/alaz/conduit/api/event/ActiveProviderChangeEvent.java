@@ -7,10 +7,17 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Fired when the active (highest-priority) provider changes for a service.
+ * Fired once per change of the active economy backend, for the service type
+ * {@code Economy} only, whatever caused the change: a registration, an
+ * unregistration, a disabled plugin or a change of the provider override. No
+ * event is fired for any other service type.
  *
- * <p>Computed per base service key: a registration that changes which provider
- * {@code getProvider(base)} returns fires one event for that base key.
+ * <p>The providers it carries are registry handles, never raw provider
+ * instances: {@link #getNewProvider()} is the object
+ * {@code getProvider(Economy.class)} returns after the change, and
+ * {@link #getPreviousProvider()} is the handle that was active before it
+ * (retired if its provider has left). The event also fires when the last
+ * provider leaves, with a {@code null} new provider.
  *
  * @param <T> the service type
  */
@@ -21,37 +28,39 @@ public class ActiveProviderChangeEvent<T> extends Event {
 
     private final Class<T> service;
     private final @Nullable T previousProvider;
-    private final T newProvider;
+    private final @Nullable T newProvider;
 
     /**
-     * @param service          the base service key
-     * @param previousProvider the previously active provider, or {@code null}
-     * @param newProvider      the newly active provider
+     * @param service          the service type
+     * @param previousProvider the previously active handle, or {@code null}
+     * @param newProvider      the newly active handle, or {@code null} when no
+     *                         provider is left
      */
-    public ActiveProviderChangeEvent(@NotNull Class<T> service, @Nullable T previousProvider, @NotNull T newProvider) {
+    public ActiveProviderChangeEvent(@NotNull Class<T> service, @Nullable T previousProvider, @Nullable T newProvider) {
         this.service = service;
         this.previousProvider = previousProvider;
         this.newProvider = newProvider;
     }
 
     /**
-     * @return the base service key
+     * @return the service type
      */
     public @NotNull Class<T> getService() {
         return service;
     }
 
     /**
-     * @return the previously active provider, or {@code null} if there was none
+     * @return the previously active handle, or {@code null} if there was none
      */
     public @Nullable T getPreviousProvider() {
         return previousProvider;
     }
 
     /**
-     * @return the newly active provider
+     * @return the newly active handle, or {@code null} when the last provider
+     *         has left
      */
-    public @NotNull T getNewProvider() {
+    public @Nullable T getNewProvider() {
         return newProvider;
     }
 

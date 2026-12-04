@@ -6,6 +6,7 @@ import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.SimpleCurrency;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,13 +28,24 @@ class EconomyResultHelpersTest {
         return new EconomyResult.Success(ACCOUNT, COINS, new BigDecimal("42.00"), null);
     }
 
-    private static List<EconomyResult> nonSuccessCases() {
+    private static List<EconomyResult> knownNoEffectCases() {
         return List.of(
                 new EconomyResult.InsufficientFunds(new BigDecimal("1.00"), new BigDecimal("5.00"), COINS),
                 new EconomyResult.AccountNotFound(ACCOUNT),
                 new EconomyResult.CurrencyNotSupported(COINS),
                 new EconomyResult.Rejected("policy veto"),
+                new EconomyResult.Unsupported("idempotency"),
                 new EconomyResult.ProviderError("backend down", null));
+    }
+
+    private static EconomyResult.Indeterminate indeterminate() {
+        return new EconomyResult.Indeterminate(UUID.randomUUID(), "timed out", null);
+    }
+
+    private static List<EconomyResult> nonSuccessCases() {
+        List<EconomyResult> cases = new ArrayList<>(knownNoEffectCases());
+        cases.add(indeterminate());
+        return cases;
     }
 
     @Test
@@ -45,8 +57,8 @@ class EconomyResultHelpersTest {
     }
 
     @Test
-    void ifFailure_fires_for_every_non_success_and_returns_this() {
-        for (EconomyResult result : nonSuccessCases()) {
+    void ifFailure_fires_for_every_known_no_effect_case_and_returns_this() {
+        for (EconomyResult result : knownNoEffectCases()) {
             AtomicInteger seen = new AtomicInteger();
             EconomyResult returned = result.ifFailure(r -> {
                 assertThat(r).isSameAs(result);
@@ -79,10 +91,14 @@ class EconomyResultHelpersTest {
     }
 
     @Test
-    void describe_is_non_blank_for_all_six_cases() {
+    void describe_is_non_blank_for_all_eight_cases() {
         assertThat(success().describe()).isNotBlank();
         for (EconomyResult result : nonSuccessCases()) {
             assertThat(result.describe()).as(result.getClass().getSimpleName()).isNotBlank();
         }
+        assertThat(nonSuccessCases()).hasSize(7);
+        assertThat(new EconomyResult.Rejected(EconomyResult.Rejected.INTERCEPTOR_VETO, "veto").describe())
+                .contains(EconomyResult.Rejected.INTERCEPTOR_VETO);
+        assertThat(new EconomyResult.Indeterminate(null, "lost", null).describe()).contains("lost");
     }
 }

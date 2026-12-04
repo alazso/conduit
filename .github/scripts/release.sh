@@ -281,8 +281,8 @@ A bridge is its own plugin jar. Put it in \`plugins/\` next to \`conduit-${versi
 
 | File | Requires | Limits |
 | --- | --- | --- |
-| \`conduit-bridge-essentialsx-${version}.jar\` | Paper ${paper}, Conduit ${version}, EssentialsX (built against ${essentials}) | \`folia-supported: $(descriptor_value essentialsx folia-supported)\`. One currency, always reported with two fractional digits. A transfer is a debit followed by a credit: compensated, not atomic. |
-| \`conduit-bridge-playerpoints-${version}.jar\` | Paper ${paper}, Conduit ${version}, PlayerPoints (built against ${playerpoints}) | \`folia-supported: $(descriptor_value playerpoints folia-supported)\`. One whole-number currency, amounts up to 2147483647. No pre-flight checks. |
+| \`conduit-bridge-essentialsx-${version}.jar\` | Paper ${paper}, Conduit ${version}, EssentialsX (built against ${essentials}) | \`folia-supported: $(descriptor_value essentialsx folia-supported)\`. One currency, always reported with two fractional digits. A transfer is a debit followed by a credit: compensated, not atomic, and a failed compensation reports \`Indeterminate\`. |
+| \`conduit-bridge-playerpoints-${version}.jar\` | Paper ${paper}, Conduit ${version}, PlayerPoints (built against ${playerpoints}) | \`folia-supported: $(descriptor_value playerpoints folia-supported)\`. One whole-number currency, amounts up to 2147483647. No pre-flight checks. A balance PlayerPoints cannot load reads as zero. |
 
 ### Maven
 

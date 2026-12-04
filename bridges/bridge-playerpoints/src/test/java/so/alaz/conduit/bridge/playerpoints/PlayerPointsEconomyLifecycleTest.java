@@ -14,6 +14,7 @@ import so.alaz.conduit.core.interceptor.InterceptorBus;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -24,8 +25,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Account lifecycle, host refusals and read failures in the PlayerPoints bridge,
- * against a fake that mirrors PlayerPoints: every UUID has an account and none
- * can be created, deleted or renamed.
+ * against a fake that mirrors PlayerPoints: every UUID has an account.
  */
 class PlayerPointsEconomyLifecycleTest {
 
@@ -46,42 +46,59 @@ class PlayerPointsEconomyLifecycleTest {
     }
 
     @Test
-    void deleteAccount_is_ProviderError_and_leaves_the_balance_unchanged() {
+    void deleteAccount_is_Unsupported_and_leaves_the_balance_unchanged() {
         EconomyResult result = economy.deleteAccount(alice).join();
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.message()).contains("cannot delete"));
+        assertThat(result).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(backend.look(alice)).isEqualTo(75);
         assertThat(events).isEmpty();
     }
 
     @Test
-    void renameAccount_is_ProviderError() {
+    void renameAccount_is_Unsupported() {
         EconomyResult result = economy.renameAccount(alice, "Renamed").join();
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.message()).contains("keeps no name"));
+        assertThat(result).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(backend.look(alice)).isEqualTo(75);
         assertThat(events).isEmpty();
     }
 
     @Test
-    void createAccount_succeeds_with_the_current_balance_and_changes_nothing() {
-        EconomyResult result = economy.createAccount(alice).join();
+    void createAccount_is_Unsupported_and_changes_nothing() {
+        assertThat(economy.createAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.createAccount(bob).join()).isInstanceOf(EconomyResult.Unsupported.class);
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class,
-                success -> assertThat(success.newBalance()).isEqualByComparingTo("75"));
         assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(backend.look(bob)).isZero();
         assertThat(events).isEmpty();
     }
 
     @Test
-    void vetoed_changes_are_ProviderError_with_no_event_and_no_balance_change() {
+    void lifecycle_declines_do_not_call_the_host() {
+        int before = backend.hostCalls();
+
+        assertThat(economy.createAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.deleteAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.renameAccount(alice, "Renamed").join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(backend.hostCalls()).isEqualTo(before);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void relationship_queries_answer_a_set() {
+        assertThat(economy.accountsWithOwnerOf(alice).join()).containsExactly(alice);
+        assertThat(economy.accountsWithAccessTo(alice).join()).containsExactly(alice);
+        assertThat(economy.accountsWithMembershipTo(alice).join()).isEmpty();
+    }
+
+    @Test
+    void refused_give_take_set_are_Rejected_with_playerpoints_code() {
         backend.vetoChanges();
+        String prefix = economy.getName().toLowerCase(Locale.ROOT) + ":";
 
-        assertThat(settled(economy.deposit(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(economy.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(economy.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertRejected(settled(economy.deposit(alice, TEN)), "playerpoints:give_refused", prefix);
+        assertRejected(settled(economy.withdraw(alice, TEN)), "playerpoints:take_refused", prefix);
+        assertRejected(settled(economy.set(alice, TEN)), "playerpoints:set_refused", prefix);
         assertThat(settled(economy.transfer(alice, bob, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
 
         assertThat(backend.look(alice)).isEqualTo(75);
@@ -90,7 +107,7 @@ class PlayerPointsEconomyLifecycleTest {
     }
 
     @Test
-    void throwing_changes_are_ProviderError_with_no_event() {
+    void throwing_give_take_set_are_Indeterminate() {
         FakePlayerPointsBackend throwing = new FakePlayerPointsBackend() {
             @Override
             public boolean give(@NotNull UUID uuid, int amount) {
@@ -114,10 +131,9 @@ class PlayerPointsEconomyLifecycleTest {
         };
         Economy failing = dispatched(throwing);
 
-        assertThat(settled(failing.deposit(alice, TEN))).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.cause()).isInstanceOf(PlayerPointsBackendException.class));
-        assertThat(settled(failing.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(failing.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertIndeterminate(settled(failing.deposit(alice, TEN)));
+        assertIndeterminate(settled(failing.withdraw(alice, TEN)));
+        assertIndeterminate(settled(failing.set(alice, TEN)));
         assertThat(events).isEmpty();
     }
 
@@ -139,6 +155,20 @@ class PlayerPointsEconomyLifecycleTest {
 
     private Economy dispatched(PlayerPointsBackend target) {
         return new EconomyDispatcher(new PlayerPointsEconomy(target, Runnable::run), new InterceptorBus(), events::add);
+    }
+
+    private static void assertRejected(EconomyResult result, String code, String prefix) {
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Rejected.class, rejected -> assertThat(rejected.code())
+                .isEqualTo(code)
+                .startsWith(prefix)
+                .isEqualTo(code.toLowerCase(Locale.ROOT)));
+    }
+
+    private static void assertIndeterminate(EconomyResult result) {
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.cause()).isInstanceOf(PlayerPointsBackendException.class);
+        });
     }
 
     private static EconomyResult settled(CompletableFuture<EconomyResult> future) {

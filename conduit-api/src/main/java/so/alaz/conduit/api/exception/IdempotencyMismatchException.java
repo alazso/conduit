@@ -6,10 +6,11 @@ import org.jetbrains.annotations.NotNull;
 import java.util.UUID;
 
 /**
- * Carried by the failed {@code CompletableFuture} returned from a
- * {@code TransactionalEconomy.*Idempotent} call when the same
- * {@code operationId} is resubmitted with parameters that do not match the
- * original submission.
+ * Carried by the failed {@code CompletableFuture} of a keyed mutation (a
+ * {@code MutationRequest} with an {@code operationId}, including the
+ * {@code TransactionalEconomy.*Idempotent} methods) when the same
+ * {@code operationId} is submitted with a kind, account, counterparty, currency
+ * id or amount that does not match the original submission.
  *
  * <p>This is a corruption-detection path, not undefined behaviour: it signals
  * either incorrect deduplication keying or two distinct operations colliding on

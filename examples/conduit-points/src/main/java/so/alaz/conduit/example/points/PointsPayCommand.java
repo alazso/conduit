@@ -10,11 +10,18 @@ import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 
 /**
- * {@code /sendpoints <player> <amount>} — transfers whole points between two
- * online players via this plugin's own points provider. Non-integer amounts are
- * rejected because the points currency permits zero decimal places.
+ * {@code /sendpoints <player> <amount>}: transfers whole points between two
+ * online players through the handle of this plugin's own points provider. An
+ * amount that is not greater than zero is refused before any economy call, and
+ * the handle refuses a non-integer amount because the points currency permits
+ * zero decimal places.
+ *
+ * <p>The transfer is built with {@link Economy#transaction()}: one request
+ * carries the sender as the actor and the reason, and reaches the provider with
+ * this plugin's caller token.
  */
 final class PointsPayCommand extends Command {
 
@@ -55,17 +62,31 @@ final class PointsPayCommand extends Command {
             payer.sendMessage(ConduitPointsPlugin.error("'" + args[1] + "' is not a valid amount."));
             return true;
         }
+        if (amount.signum() <= 0) {
+            payer.sendMessage(ConduitPointsPlugin.error("The amount must be greater than zero."));
+            return true;
+        }
 
-        Economy eco = plugin.economy();
+        Optional<Economy> handle = plugin.handle();
+        if (handle.isEmpty()) {
+            payer.sendMessage(ConduitPointsPlugin.error("The example points economy is not registered."));
+            return true;
+        }
+        Economy eco = handle.get();
         try {
             CallerToken.runWith(plugin.callerToken(), () ->
-                    eco.transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                    eco.transaction()
+                            .transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                            .actor(payer.getUniqueId())
+                            .reason("Points sent to " + target.getName())
+                            .execute()
                             .thenAccept(result -> report(payer, target, eco, amount, result))
                             .exceptionally(throwable -> {
                                 payer.sendMessage(ConduitPointsPlugin.error("Transfer failed: " + throwable.getMessage()));
                                 return null;
                             }));
         } catch (IllegalArgumentException e) {
+            // The handle throws for an amount above Conduit's ceiling or beyond the currency's scale.
             payer.sendMessage(ConduitPointsPlugin.error("Invalid amount (points are whole numbers): " + e.getMessage()));
         }
         return true;
@@ -88,8 +109,12 @@ final class PointsPayCommand extends Command {
                     ConduitPointsPlugin.error("Currency not supported: " + unsupported.currency().id() + "."));
             case EconomyResult.Rejected rejected -> payer.sendMessage(
                     ConduitPointsPlugin.error("Payment blocked: " + rejected.reason()));
+            case EconomyResult.Unsupported unsupported -> payer.sendMessage(
+                    ConduitPointsPlugin.error("Not supported by this economy: " + unsupported.feature() + "."));
             case EconomyResult.ProviderError providerError -> payer.sendMessage(
                     ConduitPointsPlugin.error("Provider error: " + providerError.message()));
+            case EconomyResult.Indeterminate indeterminate -> payer.sendMessage(
+                    ConduitPointsPlugin.error("Payment outcome unknown, not retried: " + indeterminate.message()));
         }
     }
 }

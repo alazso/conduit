@@ -12,8 +12,10 @@ import org.bukkit.plugin.java.JavaPlugin;
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -26,59 +28,67 @@ import java.util.UUID;
  *       {@code /wallet} and {@code /pay} commands.</li>
  * </ol>
  *
- * <p><b>Independence:</b> this plugin operates on {@link #economy()} (its own
- * provider instance), <strong>not</strong> {@link Conduit#getEconomy()}. The
- * latter resolves to whichever provider is <em>active</em> across the whole
- * server, so a provider that consumes through it would silently read/write a
- * different economy when another provider has higher priority. Each provider's
- * balances are fully independent; a primary currency, points, and a premium
- * currency must never share state. The trade-off of targeting a specific
- * provider directly is that operations use the raw instance and so bypass the
- * dispatch decorator (validation/interceptors/events) that only wraps the active
- * provider.
+ * <p><b>Independence:</b> this plugin operates on {@link #handle()}, the
+ * registry handle of its own provider resolved by provider id, not on
+ * {@link Conduit#getEconomy()}. The latter resolves to whichever provider is
+ * <em>active</em> across the whole server, so a provider that consumes through
+ * it would read and write a different economy when another provider has higher
+ * priority. The handle runs every call through Conduit's validation,
+ * interceptors and events.
  *
- * Balances are in-memory only and reset on restart, which is the point: it is a
- * disposable harness for verifying Conduit on a development server.
+ * <p>The plugin is compiled against contract 1.1. {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the plugin before any 1.1 type is used.
+ * Registering the provider is the last step of {@code onEnable} and
+ * unregistering it the first step of {@code onDisable}.
+ *
+ * <p>Balances are in-memory only and reset on restart: it is a disposable
+ * harness for verifying Conduit on a development server.
  */
 public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
 
     /** Starting balance granted to brand-new accounts on first join. */
     static final BigDecimal STARTING_BALANCE = new BigDecimal("250.00");
 
-    private InMemoryEconomy economy;
-    private CallerToken callerToken;
+    private volatile InMemoryEconomy economy;
+    private volatile CallerToken callerToken;
 
     @Override
     public void onEnable() {
-        this.economy = new InMemoryEconomy();
-        Conduit.getRegistry().register(Economy.class, economy, this, ServicePriority.Normal);
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getSLF4JLogger().error("Conduit 0.4.0 or later (contract 1.1) is required; the example economy will not register.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         this.callerToken = Conduit.getRegistry().registerCaller(this);
-
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getCommandMap().register("conduiteco", new WalletCommand(this));
         getServer().getCommandMap().register("conduiteco", new PayCommand(this));
 
-        getSLF4JLogger().info("Example economy provider registered with Conduit; /wallet and /pay ready.");
+        this.economy = new InMemoryEconomy();
+        getSLF4JLogger().info("Registering the example economy provider with Conduit; /wallet and /pay ready.");
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
     }
 
     @Override
     public void onDisable() {
-        if (economy != null) {
-            Conduit.getRegistry().unregister(Economy.class, economy);
+        InMemoryEconomy own = economy;
+        if (own != null) {
+            Conduit.getRegistry().unregister(own);
         }
     }
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         UUID id = event.getPlayer().getUniqueId();
-        Economy eco = economy;
-        CallerToken.runWith(callerToken, () -> eco.hasAccount(id).thenAccept(has -> {
-            if (!has) {
-                CallerToken.runWith(callerToken, () ->
-                        eco.createAccount(id).thenRun(() ->
-                                CallerToken.runWith(callerToken, () -> eco.deposit(id, STARTING_BALANCE))));
-            }
-        }));
+        handle().ifPresent(eco -> CallerToken.runWith(callerToken, () -> eco.createAccount(id)
+                .thenAccept(created -> {
+                    if (created instanceof EconomyResult.Success) {
+                        CallerToken.runWith(callerToken, () -> eco.deposit(id, STARTING_BALANCE, "starting balance"));
+                    }
+                })));
     }
 
     /**
@@ -89,11 +99,12 @@ public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
     }
 
     /**
-     * @return this plugin's economy (its own provider instance, independent of
-     *         any other registered economy)
+     * @return the registry handle of this plugin's own provider, or empty when
+     *         it is not registered
      */
-    Economy economy() {
-        return economy;
+    Optional<Economy> handle() {
+        InMemoryEconomy own = economy;
+        return own == null ? Optional.empty() : Conduit.getRegistry().getProvider(own.getName());
     }
 
     static Component info(String message) {

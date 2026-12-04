@@ -10,3 +10,4 @@ dependencies:
     Conduit:
       load: BEFORE
       required: true
+      join-classpath: true

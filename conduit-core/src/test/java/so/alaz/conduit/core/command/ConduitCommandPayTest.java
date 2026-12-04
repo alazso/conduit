@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.registry.ProviderRegistryImpl;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
@@ -35,6 +34,7 @@ class ConduitCommandPayTest {
 
     private MockEconomy backing;
     private RecordingEventPublisher events;
+    private ProviderRegistryImpl registry;
 
     @BeforeEach
     void setUp() {
@@ -43,8 +43,8 @@ class ConduitCommandPayTest {
                 .withAccount(alice, new BigDecimal("100.00"))
                 .build();
         events = new RecordingEventPublisher();
-        ProviderRegistryImpl registry = new ProviderRegistryImpl(events, new InterceptorBus());
-        registry.register(Economy.class, backing, TestPlugins.named("Test"), ServicePriority.Normal);
+        registry = new ProviderRegistryImpl(events, new InterceptorBus());
+        registry.register(backing, TestPlugins.named("Test"), ServicePriority.Normal);
         Conduit.init(registry);
         events.clear();
     }
@@ -57,7 +57,7 @@ class ConduitCommandPayTest {
     @Test
     void pay_to_the_same_account_is_reported_and_moves_nothing() {
         // Both arguments are UUIDs and the refusal precedes dispatch, so the command never reads its plugin.
-        ConduitCommand command = new ConduitCommand(null);
+        ConduitCommand command = new ConduitCommand(null, InlineScheduler.INSTANCE, registry, "test");
 
         boolean handled = command.execute(sender(), "conduit",
                 new String[]{"economy", "pay", alice.toString(), alice.toString(), "10"});

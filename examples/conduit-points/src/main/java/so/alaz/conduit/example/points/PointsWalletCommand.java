@@ -8,12 +8,14 @@ import org.jetbrains.annotations.NotNull;
 import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.Economy;
 
+import java.util.Optional;
+
 /**
- * {@code /points} — reports the sender's balance in the points economy.
+ * {@code /points}: reports the sender's balance in the points economy.
  *
- * <p>Because the server has more than one provider, this targets this plugin's
- * own points provider directly rather than {@code Conduit.getEconomy()} (which
- * resolves to whichever provider is active).
+ * <p>Because the server has more than one provider, this reads through the
+ * handle of this plugin's own points provider rather than
+ * {@code Conduit.getEconomy()}, which resolves to whichever provider is active.
  */
 final class PointsWalletCommand extends Command {
 
@@ -32,7 +34,12 @@ final class PointsWalletCommand extends Command {
             sender.sendMessage(ConduitPointsPlugin.error("Only players have a points balance."));
             return true;
         }
-        Economy eco = plugin.economy();
+        Optional<Economy> handle = plugin.handle();
+        if (handle.isEmpty()) {
+            player.sendMessage(ConduitPointsPlugin.error("The example points economy is not registered."));
+            return true;
+        }
+        Economy eco = handle.get();
         CallerToken.runWith(plugin.callerToken(), () -> eco.getBalance(player.getUniqueId())
                 .thenAccept(balance -> player.sendMessage(
                         ConduitPointsPlugin.info("Points: " + eco.format(balance.amount()))))

@@ -5,14 +5,18 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.economy.TransactionBuilder;
 import so.alaz.conduit.api.registry.ProviderInfo;
+import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.ConduitPlugin;
 import so.alaz.conduit.core.economy.AmountValidator;
+import so.alaz.conduit.core.registry.ProviderRegistryImpl;
 import so.alaz.conduit.core.scheduler.SchedulerAdapter;
 
 import java.math.BigDecimal;
@@ -30,12 +34,31 @@ import java.util.stream.Collectors;
 public final class ConduitCommand extends Command {
 
     private static final String PERMISSION = "conduit.admin";
+    private static final String MUTATION_REASON = "conduit command";
 
     private final ConduitPlugin plugin;
+    private final SchedulerAdapter scheduler;
+    private final ProviderRegistryImpl registry;
+    private final String version;
 
     public ConduitCommand(@NotNull ConduitPlugin plugin) {
+        this(plugin, plugin.scheduler(), plugin.registry(), plugin.getPluginMeta().getVersion());
+    }
+
+    /**
+     * @param plugin    the owning plugin; read only for player name lookups
+     * @param scheduler the scheduler that delivers replies
+     * @param registry  the runtime registry, read by {@code info} and
+     *                  {@code providers}
+     * @param version   the Conduit version shown by {@code info}
+     */
+    ConduitCommand(ConduitPlugin plugin, @NotNull SchedulerAdapter scheduler,
+                   @NotNull ProviderRegistryImpl registry, @NotNull String version) {
         super("conduit");
         this.plugin = plugin;
+        this.scheduler = scheduler;
+        this.registry = registry;
+        this.version = version;
         setDescription("Conduit administration and economy inspection.");
         setUsage("/conduit <info|economy>");
         setPermission(PERMISSION);
@@ -64,12 +87,14 @@ public final class ConduitCommand extends Command {
     }
 
     private void info(CommandSender sender) {
-        send(sender, "Conduit " + plugin.getPluginMeta().getVersion(), NamedTextColor.AQUA);
-        ProviderInfo<Economy> economyInfo = plugin.registry().getProviderInfo(Economy.class);
+        send(sender, "Conduit " + version, NamedTextColor.AQUA);
+        ProviderInfo<Economy> economyInfo = registry.getProviderInfo(Economy.class);
         send(sender, "Economy providers registered: " + economyInfo.allProviders().size(), NamedTextColor.GRAY);
         economyInfo.activeProvider().ifPresentOrElse(
                 e -> send(sender, "Active economy: " + e.getName(), NamedTextColor.GREEN),
                 () -> send(sender, "Active economy: none", NamedTextColor.YELLOW));
+        registry.unmatchedOverride().ifPresent(override -> send(sender,
+                "Provider override '" + override + "' matches no registered provider", NamedTextColor.YELLOW));
     }
 
     private void economy(CommandSender sender, String[] args) {
@@ -114,10 +139,11 @@ public final class ConduitCommand extends Command {
         if (!validateAmount(sender, amount.get(), e, kind == MutationKind.SET)) {
             return;
         }
+        TransactionBuilder builder = mutation(sender, e);
         var future = switch (kind) {
-            case GIVE -> e.deposit(uuid, amount.get(), "Admin give by " + sender.getName());
-            case TAKE -> e.withdraw(uuid, amount.get(), "Admin take by " + sender.getName());
-            case SET -> e.set(uuid, amount.get());
+            case GIVE -> builder.deposit(uuid, amount.get()).execute();
+            case TAKE -> builder.withdraw(uuid, amount.get()).execute();
+            case SET -> builder.set(uuid, amount.get()).execute();
         };
         reportMutation(sender, e, future, verb + " " + args[1]);
     }
@@ -151,8 +177,16 @@ public final class ConduitCommand extends Command {
             return;
         }
         reportMutation(sender, e,
-                e.transfer(from.get(), to.get(), amount.get(), "Admin pay by " + sender.getName()),
+                mutation(sender, e).transfer(from.get(), to.get(), amount.get()).execute(),
                 "pay " + args[1] + " -> " + args[2]);
+    }
+
+    private static TransactionBuilder mutation(CommandSender sender, Economy economy) {
+        TransactionBuilder builder = economy.transaction().reason(MUTATION_REASON);
+        if (sender instanceof Player player) {
+            builder.actor(player.getUniqueId());
+        }
+        return builder;
     }
 
     private Optional<BigDecimal> parseAmount(CommandSender sender, String token) {
@@ -187,9 +221,8 @@ public final class ConduitCommand extends Command {
     }
 
     private void reportMutation(CommandSender sender, Economy economy,
-                                java.util.concurrent.CompletableFuture<so.alaz.conduit.api.result.EconomyResult> future,
+                                java.util.concurrent.CompletableFuture<EconomyResult> future,
                                 String label) {
-        SchedulerAdapter scheduler = plugin.scheduler();
         future.whenComplete((result, throwable) -> scheduler.runGlobal(() -> {
             if (throwable != null) {
                 send(sender, "Operation failed: " + throwable.getMessage(), NamedTextColor.RED);
@@ -197,6 +230,9 @@ public final class ConduitCommand extends Command {
             }
             if (result.isSuccess()) {
                 send(sender, "OK: " + label, NamedTextColor.GREEN);
+            } else if (result instanceof EconomyResult.Indeterminate
+                    || result instanceof EconomyResult.Unsupported) {
+                send(sender, result.describe() + ": " + label, NamedTextColor.YELLOW);
             } else {
                 send(sender, "Failed (" + result.getClass().getSimpleName() + "): " + label, NamedTextColor.YELLOW);
             }
@@ -218,14 +254,14 @@ public final class ConduitCommand extends Command {
     }
 
     private void economyProviders(CommandSender sender) {
-        ProviderInfo<Economy> info = plugin.registry().getProviderInfo(Economy.class);
+        ProviderInfo<Economy> info = registry.getProviderInfo(Economy.class);
         if (info.allProviders().isEmpty()) {
             send(sender, "No economy providers registered.", NamedTextColor.YELLOW);
             return;
         }
         String active = info.activeProvider().map(Economy::getName).orElse(null);
         for (Economy provider : info.allProviders()) {
-            boolean isActive = provider.getName().equals(active);
+            boolean isActive = provider.getName().equalsIgnoreCase(active);
             send(sender, (isActive ? "* " : "  ") + provider.getName(),
                     isActive ? NamedTextColor.GREEN : NamedTextColor.GRAY);
         }
@@ -247,7 +283,6 @@ public final class ConduitCommand extends Command {
             return;
         }
         Economy e = economy.get();
-        SchedulerAdapter scheduler = plugin.scheduler();
         e.getBalance(target.get()).whenComplete((balance, throwable) -> scheduler.runGlobal(() -> {
             if (throwable != null) {
                 send(sender, "Failed to read balance: " + throwable.getMessage(), NamedTextColor.RED);
