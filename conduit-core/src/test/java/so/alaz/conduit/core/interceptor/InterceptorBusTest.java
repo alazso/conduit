@@ -17,8 +17,13 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InterceptorBusTest {
 
@@ -70,5 +75,55 @@ class InterceptorBusTest {
 
         assertThat(bus.preAuthorize(context())).isTrue();
         assertThat(bus.size()).isZero();
+    }
+
+    @Test
+    void throwing_interceptor_is_a_veto_and_is_logged() {
+        Logger logger = Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        List<LogRecord> records = new ArrayList<>();
+        logger.addHandler(new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        InterceptorBus logged = new InterceptorBus(logger);
+        IllegalStateException failure = new IllegalStateException("policy store offline");
+        List<String> order = new ArrayList<>();
+        logged.register(ctx -> { throw failure; }, TestPlugins.named("PolicyGuard"), ServicePriority.High);
+        logged.register(ctx -> { order.add("later"); return true; }, plugin, ServicePriority.Low);
+
+        boolean allowed = logged.preAuthorize(context());
+
+        assertThat(allowed).isFalse();
+        assertThat(order).isEmpty();
+        assertThat(records).singleElement().satisfies(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getMessage()).contains("PolicyGuard");
+            assertThat(record.getThrown()).isSameAs(failure);
+        });
+    }
+
+    @Test
+    void throwing_error_from_an_interceptor_is_a_veto() {
+        bus.register(ctx -> { throw new NoClassDefFoundError("stale/Policy"); }, plugin, ServicePriority.Normal);
+
+        assertThat(bus.preAuthorize(context())).isFalse();
+    }
+
+    @Test
+    void virtual_machine_error_is_not_caught() {
+        bus.register(ctx -> { throw new StackOverflowError(); }, plugin, ServicePriority.Normal);
+
+        assertThatThrownBy(() -> bus.preAuthorize(context())).isInstanceOf(StackOverflowError.class);
     }
 }

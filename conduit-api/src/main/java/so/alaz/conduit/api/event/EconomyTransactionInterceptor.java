@@ -21,6 +21,15 @@ import java.util.UUID;
  * {@code false} to abort; no {@link EconomyTransactionEvent} fires for an
  * aborted operation.
  *
+ * <p>An interceptor that throws vetoes the operation exactly as a {@code false}
+ * return does. The call answers
+ * {@link so.alaz.conduit.api.result.EconomyResult.Rejected Rejected} with code
+ * {@link so.alaz.conduit.api.result.EconomyResult.Rejected#INTERCEPTOR_VETO
+ * interceptor_veto}, Conduit logs the throwable with the plugin that
+ * registered the interceptor, and the exception does not reach the consumer.
+ * Bank mutations are bound by the same rule. Interceptors are cooperative
+ * policy, not a security boundary.
+ *
  * <p>The provider's future of an allowed operation completes on a thread the
  * provider defines, and the events that follow it are asynchronous and
  * delivered at most once.

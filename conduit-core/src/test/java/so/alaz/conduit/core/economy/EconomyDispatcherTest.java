@@ -14,15 +14,21 @@ import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.bukkit.plugin.ServicePriority;
 
 class EconomyDispatcherTest {
+
+    private static final Set<String> MUTATIONS = Set.of("deposit", "withdraw", "set", "transfer", "execute");
 
     private final UUID alice = UUID.randomUUID();
 
@@ -90,8 +96,41 @@ class EconomyDispatcherTest {
 
         // A policy veto is a Rejected, not a ProviderError (the backend was never asked).
         assertThat(result).isInstanceOf(EconomyResult.Rejected.class);
+        assertThat(((EconomyResult.Rejected) result).code()).isEqualTo(EconomyResult.Rejected.INTERCEPTOR_VETO);
         assertThat(((EconomyResult.Rejected) result).reason()).contains("interceptor");
         // Balance untouched; no event fired.
+        assertThat(backing.getBalance(alice).join().amount()).isEqualByComparingTo("100.00");
+        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    }
+
+    @Test
+    void throwing_interceptor_rejects_with_interceptor_veto_without_calling_the_provider() {
+        AtomicInteger providerCalls = new AtomicInteger();
+        Economy counting = (Economy) Proxy.newProxyInstance(Economy.class.getClassLoader(),
+                new Class<?>[]{Economy.class}, (proxy, method, args) -> {
+                    if (MUTATIONS.contains(method.getName())) {
+                        providerCalls.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(backing, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        EconomyDispatcher guarded = new EconomyDispatcher(counting, interceptors, events);
+        interceptors.register(ctx -> { throw new IllegalStateException("policy store offline"); },
+                TestPlugins.named("Guard"), ServicePriority.Normal);
+
+        EconomyResult withdraw = guarded.withdraw(alice, new BigDecimal("10.00")).join();
+        EconomyResult deposit = guarded.deposit(alice, new BigDecimal("10.00")).join();
+        EconomyResult set = guarded.set(alice, new BigDecimal("10.00")).join();
+        EconomyResult transfer = guarded.transfer(alice, UUID.randomUUID(), new BigDecimal("10.00")).join();
+
+        assertThat(List.of(withdraw, deposit, set, transfer)).allSatisfy(result -> {
+            assertThat(result).isInstanceOf(EconomyResult.Rejected.class);
+            assertThat(((EconomyResult.Rejected) result).code()).isEqualTo(EconomyResult.Rejected.INTERCEPTOR_VETO);
+        });
+        assertThat(providerCalls).hasValue(0);
         assertThat(backing.getBalance(alice).join().amount()).isEqualByComparingTo("100.00");
         assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
     }

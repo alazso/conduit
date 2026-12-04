@@ -398,8 +398,7 @@ public final class EconomyDispatcher implements
         Map<String, String> metadata = TransactionContext.currentMetadata();
 
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, currency, caller, null))) {
-            return CompletableFuture.completedFuture(
-                    new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
+            return vetoed();
         }
 
         return op.get().thenApply(result -> {
@@ -430,8 +429,7 @@ public final class EconomyDispatcher implements
 
         if (!interceptors.preAuthorize(new InterceptContext(from, amount, TransactionType.TRANSFER_OUT, currency, caller, null))
                 || !interceptors.preAuthorize(new InterceptContext(to, amount, TransactionType.TRANSFER_IN, currency, caller, null))) {
-            return CompletableFuture.completedFuture(
-                    new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
+            return vetoed();
         }
 
         return op.get().thenCompose(result -> {
@@ -451,8 +449,7 @@ public final class EconomyDispatcher implements
         CallerToken caller = CallerToken.current();
 
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller, null))) {
-            return CompletableFuture.completedFuture(
-                    new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
+            return vetoed();
         }
         // Idempotent operations are ledger-authoritative: a resubmission returns
         // the original result without re-executing, so the dispatcher cannot tell
@@ -460,6 +457,11 @@ public final class EconomyDispatcher implements
         // transaction event here. Consumers observe idempotent history through
         // getTransactionHistory instead.
         return op.get();
+    }
+
+    private static CompletableFuture<EconomyResult> vetoed() {
+        return CompletableFuture.completedFuture(new EconomyResult.Rejected(
+                EconomyResult.Rejected.INTERCEPTOR_VETO, "Aborted by pre-authorisation interceptor"));
     }
 
     private CompletableFuture<Void> publishTransferIn(
