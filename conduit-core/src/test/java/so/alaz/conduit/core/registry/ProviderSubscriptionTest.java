@@ -210,6 +210,24 @@ class ProviderSubscriptionTest {
     }
 
     @Test
+    void subscription_made_inside_a_consumer_gets_its_first_call_before_subscribeProvider_returns() {
+        List<String> trace = new ArrayList<>();
+        AtomicBoolean subscribed = new AtomicBoolean();
+        registry.register(mock("First"), providers, ServicePriority.Normal);
+
+        registry.subscribeProvider(Economy.class, subscriber, outer -> {
+            trace.add("outer " + outer.getName());
+            if (subscribed.compareAndSet(false, true)) {
+                registry.subscribeProvider(Economy.class, subscriber, inner -> trace.add("inner " + inner.getName()));
+                trace.add("subscribed");
+            }
+        });
+        registry.register(mock("Second"), providers, ServicePriority.High);
+
+        assertThat(trace).containsExactly("outer First", "inner First", "subscribed", "outer Second", "inner Second");
+    }
+
+    @Test
     @SuppressWarnings("rawtypes")
     void subscriber_call_follows_the_hand_off_of_its_change_event() {
         List<Integer> eventsHandedOff = new ArrayList<>();

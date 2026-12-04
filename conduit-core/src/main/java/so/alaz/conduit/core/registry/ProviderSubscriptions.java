@@ -29,9 +29,13 @@ import java.util.logging.Logger;
  * <p>One thread at a time drains the queue, in order, and stops at the first
  * delivery that is not ready. A thread that cannot become the drainer returns
  * at once; the drainer checks the queue again before it leaves, so a delivery
- * made ready meanwhile is not left behind. Each call holds the monitor of its
- * subscription and re-reads its liveness first, so no call starts after
- * {@link #retire} has returned for that subscription.
+ * made ready meanwhile is not left behind. The first call of a subscription
+ * made on the draining thread, from inside a call, runs at once through
+ * {@link #deliverFirst}: no delivery queued before it targets that
+ * subscription, and the ones queued after it are handed out by the same
+ * thread later. Each call holds the monitor of its subscription and re-reads
+ * its liveness first, so no call starts after {@link #retire} has returned for
+ * that subscription.
  */
 final class ProviderSubscriptions {
 
@@ -72,6 +76,7 @@ final class ProviderSubscriptions {
     private final List<Subscription> subscriptions = new ArrayList<>();
     private final Queue<Delivery> queue = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean draining = new AtomicBoolean();
+    private volatile @Nullable Thread drainer;
     private final Logger logger;
 
     ProviderSubscriptions(Logger logger) {
@@ -113,9 +118,13 @@ final class ProviderSubscriptions {
 
     /**
      * Queue the first call of a new subscription. The delivery is ready at once.
+     *
+     * @return the delivery, for {@link #deliverFirst}
      */
-    void enqueueFirst(Subscription subscription, Economy handle) {
-        queue.add(new Delivery(handle, List.of(subscription), true));
+    Delivery enqueueFirst(Subscription subscription, Economy handle) {
+        Delivery first = new Delivery(handle, List.of(subscription), true);
+        queue.add(first);
+        return first;
     }
 
     /**
@@ -153,6 +162,7 @@ final class ProviderSubscriptions {
      */
     void drain() {
         while (draining.compareAndSet(false, true)) {
+            drainer = Thread.currentThread();
             try {
                 Delivery next;
                 while ((next = queue.peek()) != null && next.ready) {
@@ -160,6 +170,7 @@ final class ProviderSubscriptions {
                     deliver(next);
                 }
             } finally {
+                drainer = null;
                 draining.set(false);
             }
             Delivery head = queue.peek();
@@ -167,6 +178,22 @@ final class ProviderSubscriptions {
                 return;
             }
         }
+    }
+
+    /**
+     * Hand out the first call of a new subscription. On the thread that is
+     * draining, the call runs before this method returns; on any other thread
+     * the queue is drained as by {@link #drain}.
+     *
+     * @param first the delivery {@link #enqueueFirst} returned, or {@code null}
+     *              when the subscription has no first call
+     */
+    void deliverFirst(@Nullable Delivery first) {
+        if (first != null && drainer == Thread.currentThread() && queue.remove(first)) {
+            deliver(first);
+            return;
+        }
+        drain();
     }
 
     private void deliver(Delivery delivery) {

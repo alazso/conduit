@@ -337,14 +337,15 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         Objects.requireNonNull(service, "service");
         Objects.requireNonNull(plugin, "plugin");
         Objects.requireNonNull(consumer, "consumer");
+        Delivery first = null;
         synchronized (lock) {
             Subscription subscription = subscriptions.add(service, plugin, consumer);
             T active = resolveActive(service);
             if (active != null) {
-                subscriptions.enqueueFirst(subscription, active);
+                first = subscriptions.enqueueFirst(subscription, active);
             }
         }
-        subscriptions.drain();
+        subscriptions.deliverFirst(first);
     }
 
     @Override
