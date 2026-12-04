@@ -100,12 +100,13 @@ class EssentialsXEconomyLifecycleTest {
     }
 
     @Test
-    void failed_balance_read_during_a_mutation_completes_exceptionally_and_changes_nothing() {
+    void failed_balance_read_during_a_mutation_is_Indeterminate_and_publishes_nothing() {
         backend.failReads();
 
-        assertThatThrownBy(() -> economy.deposit(known, new BigDecimal("5.00")).join())
-                .isInstanceOf(CompletionException.class)
-                .hasCauseInstanceOf(EssentialsBackendException.class);
+        EconomyResult result = economy.deposit(known, new BigDecimal("5.00")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                unknown -> assertThat(unknown.cause()).isInstanceOf(EssentialsBackendException.class));
         assertThat(events).isEmpty();
     }
 }

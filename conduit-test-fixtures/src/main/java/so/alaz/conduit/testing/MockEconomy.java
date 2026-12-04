@@ -22,7 +22,7 @@ import so.alaz.conduit.api.result.OperationResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -176,8 +176,10 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         ensure(uuid);
+        BigDecimal before = balanceOf(uuid, defaultCurrency);
         balances.get(uuid).put(defaultCurrency.id(), amount);
-        return done(success(uuid, defaultCurrency, amount, null));
+        Transaction txn = record(TransactionType.ADMIN_SET, uuid, defaultCurrency, amount.subtract(before).abs(), before, amount);
+        return done(success(uuid, defaultCurrency, amount, txn));
     }
 
     @Override
@@ -253,10 +255,9 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         BigDecimal toAfter = toBefore.add(amount);
         balances.get(from).put(currency.id(), fromAfter);
         balances.get(to).put(currency.id(), toAfter);
-        record(TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
-        record(TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
-        Transaction txn = lastTransaction(from);
-        return done(success(from, currency, fromAfter, txn));
+        Transaction out = record(TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
+        Transaction in = record(TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
+        return done(new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false));
     }
 
     // --- Transactional ---
@@ -269,7 +270,7 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     @Override
     public synchronized @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
         List<Transaction> all = new ArrayList<>(history.getOrDefault(uuid, List.of()));
-        all.sort(Comparator.comparing(Transaction::timestamp).reversed());
+        Collections.reverse(all);
         List<Transaction> filtered = new ArrayList<>();
         for (Transaction t : all) {
             if (filter.type() != null && t.type() != filter.type()) continue;
@@ -337,8 +338,10 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         if (bank == null) {
             return done(new EconomyResult.ProviderError("No such bank: " + name, null));
         }
-        bank.balance = bank.balance.add(amount);
-        return done(success(depositor, defaultCurrency, bank.balance, null));
+        BigDecimal before = bank.balance;
+        bank.balance = before.add(amount);
+        Transaction txn = entry(TransactionType.BANK_DEPOSIT, depositor, defaultCurrency, amount, before, bank.balance);
+        return done(success(depositor, defaultCurrency, bank.balance, txn));
     }
 
     @Override
@@ -350,8 +353,10 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         if (bank.balance.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(bank.balance, amount, defaultCurrency));
         }
-        bank.balance = bank.balance.subtract(amount);
-        return done(success(withdrawer, defaultCurrency, bank.balance, null));
+        BigDecimal before = bank.balance;
+        bank.balance = before.subtract(amount);
+        Transaction txn = entry(TransactionType.BANK_WITHDRAWAL, withdrawer, defaultCurrency, amount, before, bank.balance);
+        return done(success(withdrawer, defaultCurrency, bank.balance, txn));
     }
 
     @Override
@@ -453,14 +458,13 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
     }
 
     private Transaction record(TransactionType type, UUID target, Currency currency, BigDecimal amount, BigDecimal before, BigDecimal after) {
-        Transaction txn = new Transaction(UUID.randomUUID(), type, null, target, currency, amount, before, after, null, Map.of(), Instant.now());
+        Transaction txn = entry(type, target, currency, amount, before, after);
         history.computeIfAbsent(target, k -> new ArrayList<>()).add(txn);
         return txn;
     }
 
-    private Transaction lastTransaction(UUID uuid) {
-        List<Transaction> list = history.get(uuid);
-        return list == null || list.isEmpty() ? null : list.get(list.size() - 1);
+    private static Transaction entry(TransactionType type, UUID target, Currency currency, BigDecimal amount, BigDecimal before, BigDecimal after) {
+        return new Transaction(UUID.randomUUID(), type, null, target, currency, amount, before, after, null, Map.of(), Instant.now());
     }
 
     private static EconomyResult.Success success(UUID account, Currency currency, BigDecimal newBalance, @Nullable Transaction txn) {

@@ -256,7 +256,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 return economy;
             }
             return economyDispatchers.computeIfAbsent(economy,
-                    e -> DispatchInvocationHandler.decorate(e, interceptors, events));
+                    e -> DispatchInvocationHandler.decorate(e, interceptors, events, logger));
         }
         return provider;
     }

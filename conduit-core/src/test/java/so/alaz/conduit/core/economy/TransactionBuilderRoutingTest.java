@@ -13,6 +13,7 @@ import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.testing.MockEconomy;
 
 import java.math.BigDecimal;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,14 +48,15 @@ class TransactionBuilderRoutingTest {
 
     @Test
     void metadata_is_carried_into_the_published_event() {
-        economy.transaction()
+        EconomyResult result = economy.transaction()
                 .deposit(alice, new BigDecimal("5.00"))
                 .metadata("source", "quest")
                 .execute()
                 .join();
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
-        assertThat(event.getTransaction().metadata()).containsEntry("source", "quest");
+        assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest"));
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEmpty();
     }
 
     @Test

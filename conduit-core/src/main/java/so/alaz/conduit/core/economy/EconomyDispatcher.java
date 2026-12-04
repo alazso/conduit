@@ -1,5 +1,6 @@
 package so.alaz.conduit.core.economy;
 
+import org.bukkit.event.Event;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -30,16 +31,17 @@ import so.alaz.conduit.core.events.EventPublisher;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 
 import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Decorates an {@link Economy} provider with Conduit's cross-cutting dispatch
@@ -48,8 +50,10 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>synchronous amount validation at the call boundary;</li>
  *   <li>synchronous refusal of a transfer whose source equals its destination;</li>
- *   <li>a synchronous pre-authorisation interceptor pass before the async op;</li>
- *   <li>post-commit, non-cancellable economy events after the future resolves.</li>
+ *   <li>a synchronous pre-authorisation interceptor pass before the provider is called;</li>
+ *   <li>normalisation of every provider failure by {@link Outcomes};</li>
+ *   <li>one post-commit {@link EconomyTransactionEvent} per entry of a fresh
+ *       {@link EconomyResult.Success}, and none for any other outcome.</li>
  * </ul>
  *
  * <p>The dispatcher implements <em>every</em> Conduit economy interface
@@ -64,8 +68,11 @@ import java.util.function.Supplier;
  * is by registered type), so the guards are defensive against manual casts.
  *
  * <p>The caller identity and builder metadata are captured synchronously (from
- * the {@link CallerToken} / {@link TransactionContext} scopes) before the async
- * operation starts, then used to attribute and annotate the post-commit event.
+ * the {@link CallerToken} / {@link TransactionContext} scopes) before the
+ * provider is called. An event carries a copy of the provider's entry that takes
+ * the call's reason only when the entry has none, and the captured metadata only
+ * when the entry has none; ids, amounts and balances are the provider's. A
+ * failed publication is logged and never changes the result.
  */
 @ApiStatus.Internal
 public final class EconomyDispatcher implements
@@ -74,16 +81,32 @@ public final class EconomyDispatcher implements
     private final Economy delegate;
     private final InterceptorBus interceptors;
     private final EventPublisher events;
+    private final Logger logger;
 
     /**
+     * Create a dispatcher that logs publication failures to the {@code Conduit}
+     * logger.
+     *
      * @param delegate     the wrapped provider
      * @param interceptors the shared interceptor bus
      * @param events       the event publisher
      */
     public EconomyDispatcher(@NotNull Economy delegate, @NotNull InterceptorBus interceptors, @NotNull EventPublisher events) {
+        this(delegate, interceptors, events, Logger.getLogger("Conduit"));
+    }
+
+    /**
+     * @param delegate     the wrapped provider
+     * @param interceptors the shared interceptor bus
+     * @param events       the event publisher
+     * @param logger       the logger for publication failures
+     */
+    public EconomyDispatcher(@NotNull Economy delegate, @NotNull InterceptorBus interceptors,
+                             @NotNull EventPublisher events, @NotNull Logger logger) {
         this.delegate = delegate;
         this.interceptors = interceptors;
         this.events = events;
+        this.logger = Objects.requireNonNull(logger, "logger");
     }
 
     /**
@@ -117,44 +140,44 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) {
-        return delegate.hasAccount(uuid);
+        return Outcomes.read(() -> delegate.hasAccount(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithOwnerOf(@NotNull UUID uuid) {
-        return delegate.accountsWithOwnerOf(uuid);
+        return Outcomes.read(() -> delegate.accountsWithOwnerOf(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithMembershipTo(@NotNull UUID uuid) {
-        return delegate.accountsWithMembershipTo(uuid);
+        return Outcomes.read(() -> delegate.accountsWithMembershipTo(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithAccessTo(@NotNull UUID uuid) {
-        return delegate.accountsWithAccessTo(uuid);
+        return Outcomes.read(() -> delegate.accountsWithAccessTo(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid) {
-        return delegate.getBalance(uuid);
+        return Outcomes.read(() -> delegate.getBalance(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Map<UUID, Balance>> getBalances(@NotNull Collection<UUID> uuids) {
-        return delegate.getBalances(uuids);
+        return Outcomes.read(() -> delegate.getBalances(uuids));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> canDeposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         requireCapability(Capability.ECONOMY_PREFLIGHT);
-        return delegate.canDeposit(uuid, amount);
+        return Outcomes.read(() -> delegate.canDeposit(uuid, amount));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> canWithdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         requireCapability(Capability.ECONOMY_PREFLIGHT);
-        return delegate.canWithdraw(uuid, amount);
+        return Outcomes.read(() -> delegate.canWithdraw(uuid, amount));
     }
 
     // --- Account lifecycle (account events) ---
@@ -163,7 +186,7 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
         return delegate.hasAccount(uuid).thenCompose(existed -> delegate.createAccount(uuid).thenApply(result -> {
             if (result.isSuccess() && !existed) {
-                events.publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
+                publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
             return result;
         }));
@@ -173,7 +196,7 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
         return delegate.deleteAccount(uuid).thenApply(result -> {
             if (result.isSuccess()) {
-                events.publish(new EconomyAccountEvent(uuid, AccountEventType.DELETED));
+                publish(new EconomyAccountEvent(uuid, AccountEventType.DELETED));
             }
             return result;
         });
@@ -183,7 +206,7 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
         return delegate.renameAccount(uuid, newName).thenApply(result -> {
             if (result.isSuccess()) {
-                events.publish(new EconomyAccountEvent(uuid, AccountEventType.RENAMED));
+                publish(new EconomyAccountEvent(uuid, AccountEventType.RENAMED));
             }
             return result;
         });
@@ -252,12 +275,14 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<Boolean> accountSupportsCurrency(@NotNull UUID uuid, @NotNull Currency currency) {
-        return multi().accountSupportsCurrency(uuid, currency);
+        MultiCurrencyEconomy multi = multi();
+        return Outcomes.read(() -> multi.accountSupportsCurrency(uuid, currency));
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid, @NotNull Currency currency) {
-        return multi().getBalance(uuid, currency);
+        MultiCurrencyEconomy multi = multi();
+        return Outcomes.read(() -> multi.getBalance(uuid, currency));
     }
 
     @Override
@@ -285,31 +310,36 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, int limit) {
-        return transactional().getTransactionHistory(uuid, limit);
+        TransactionalEconomy tx = transactional();
+        return Outcomes.read(() -> tx.getTransactionHistory(uuid, limit));
     }
 
     @Override
     public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
-        return transactional().getTransactionHistory(uuid, filter);
+        TransactionalEconomy tx = transactional();
+        return Outcomes.read(() -> tx.getTransactionHistory(uuid, filter));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.DEPOSIT, checked -> tx.depositIdempotent(uuid, checked, operationId));
+        return idempotent(uuid, amount, TransactionType.DEPOSIT, operationId,
+                checked -> tx.depositIdempotent(uuid, checked, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.WITHDRAWAL, checked -> tx.withdrawIdempotent(uuid, checked, operationId));
+        return idempotent(uuid, amount, TransactionType.WITHDRAWAL, operationId,
+                checked -> tx.withdrawIdempotent(uuid, checked, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
         requireDistinctAccounts(from, to);
-        return idempotent(from, amount, TransactionType.TRANSFER_OUT, checked -> tx.transferIdempotent(from, to, checked, operationId));
+        return idempotent(from, amount, TransactionType.TRANSFER_OUT, operationId,
+                checked -> tx.transferIdempotent(from, to, checked, operationId));
     }
 
     // --- Banking ---
@@ -326,12 +356,14 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<List<String>> getBanks() {
-        return banking().getBanks();
+        BankingEconomy banking = banking();
+        return Outcomes.read(banking::getBanks);
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBankBalance(@NotNull String name) {
-        return banking().getBankBalance(name);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.getBankBalance(name));
     }
 
     @Override
@@ -352,22 +384,26 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<Boolean> isBankOwner(@NotNull String name, @NotNull UUID uuid) {
-        return banking().isBankOwner(name, uuid);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.isBankOwner(name, uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> isBankMember(@NotNull String name, @NotNull UUID uuid) {
-        return banking().isBankMember(name, uuid);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.isBankMember(name, uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> getBankMembers(@NotNull String name) {
-        return banking().getBankMembers(name);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.getBankMembers(name));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> playerHasBankPermission(@NotNull String bank, @NotNull UUID uuid, @NotNull AccountPermission permission) {
-        return banking().playerHasBankPermission(bank, uuid, permission);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.playerHasBankPermission(bank, uuid, permission));
     }
 
     @Override
@@ -378,14 +414,16 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<Set<AccountPermission>> getBankMemberPermissions(@NotNull String bank, @NotNull UUID uuid) {
-        return banking().getBankMemberPermissions(bank, uuid);
+        BankingEconomy banking = banking();
+        return Outcomes.read(() -> banking.getBankMemberPermissions(bank, uuid));
     }
 
     // --- Leaderboard ---
 
     @Override
     public @NotNull CompletableFuture<List<RankedBalance>> getTopBalances(int offset, int limit) {
-        return leaderboard().getTopBalances(offset, limit);
+        LeaderboardEconomy leaderboard = leaderboard();
+        return Outcomes.read(() -> leaderboard.getTopBalances(offset, limit));
     }
 
     // --- Shared dispatch ---
@@ -402,21 +440,14 @@ public final class EconomyDispatcher implements
             return vetoed();
         }
 
-        return op.get().thenApply(result -> {
-            if (result instanceof EconomyResult.Success success) {
-                publishTransaction(success, target, amount, type, reason, caller, metadata);
-            }
-            return result;
-        });
+        return Outcomes.normalise(op, null)
+                .thenApply(result -> publishEntries(result, caller, reason, metadata));
     }
 
     /**
-     * Transfers fire two events ({@code TRANSFER_OUT} for the source and
-     * {@code TRANSFER_IN} for the recipient) and run the interceptor for both
-     * legs, so either endpoint can be vetoed. The recipient leg's transaction is
-     * built from a real post-commit balance read (never a fabricated balance);
-     * failures of that read are swallowed so they cannot mask a successful
-     * transfer.
+     * Transfers run the interceptor for both legs ({@code TRANSFER_OUT} for the
+     * source and {@code TRANSFER_IN} for the recipient), so either endpoint can
+     * be vetoed.
      */
     @SuppressWarnings("deprecation")
     private CompletableFuture<EconomyResult> transferInternal(
@@ -433,18 +464,13 @@ public final class EconomyDispatcher implements
             return vetoed();
         }
 
-        return op.apply(amount).thenCompose(result -> {
-            if (!(result instanceof EconomyResult.Success success)) {
-                return CompletableFuture.completedFuture(result);
-            }
-            publishTransaction(success, from, amount, TransactionType.TRANSFER_OUT, reason, caller, metadata);
-            return publishTransferIn(to, amount, success.currency(), reason, caller, metadata)
-                    .handle((ignored, ex) -> result);
-        });
+        return Outcomes.normalise(() -> op.apply(amount), null)
+                .thenApply(result -> publishEntries(result, caller, reason, metadata));
     }
 
     private CompletableFuture<EconomyResult> idempotent(
-            UUID target, BigDecimal requested, TransactionType type, Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
+            UUID target, BigDecimal requested, TransactionType type, UUID operationId,
+            Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
 
         BigDecimal amount = AmountValidator.validateMagnitude(requested, defaultCurrency());
         CallerToken caller = CallerToken.current();
@@ -452,12 +478,7 @@ public final class EconomyDispatcher implements
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller, null))) {
             return vetoed();
         }
-        // Idempotent operations are ledger-authoritative: a resubmission returns
-        // the original result without re-executing, so the dispatcher cannot tell
-        // a fresh execution from a replay and deliberately does not publish a
-        // transaction event here. Consumers observe idempotent history through
-        // getTransactionHistory instead.
-        return op.apply(amount);
+        return Outcomes.normalise(() -> op.apply(amount), operationId);
     }
 
     private static CompletableFuture<EconomyResult> vetoed() {
@@ -465,77 +486,44 @@ public final class EconomyDispatcher implements
                 EconomyResult.Rejected.INTERCEPTOR_VETO, "Aborted by pre-authorisation interceptor"));
     }
 
-    private CompletableFuture<Void> publishTransferIn(
-            UUID to, BigDecimal amount, Currency currency, @Nullable String reason,
-            CallerToken caller, Map<String, String> metadata) {
+    private EconomyResult publishEntries(
+            EconomyResult result, CallerToken caller, @Nullable String reason, Map<String, String> metadata) {
 
-        return currentBalance(to, currency).thenAccept(balance -> {
-            BigDecimal after = balance.amount();
-            Transaction in = new Transaction(
-                    UUID.randomUUID(), TransactionType.TRANSFER_IN, null, to, currency, amount,
-                    after.subtract(amount), after, reason, metadata, Instant.now());
-            events.publish(new EconomyTransactionEvent(in, caller));
-        });
-    }
-
-    private CompletableFuture<Balance> currentBalance(UUID uuid, Currency currency) {
-        if (delegate instanceof MultiCurrencyEconomy m && !currency.id().equals(delegate.defaultCurrency().id())) {
-            return m.getBalance(uuid, currency);
-        }
-        return delegate.getBalance(uuid);
-    }
-
-    private void publishTransaction(
-            EconomyResult.Success success, UUID target, BigDecimal amount, TransactionType type,
-            @Nullable String reason, CallerToken caller, Map<String, String> metadata) {
-
-        Transaction transaction = success.transaction();
-        if (transaction == null) {
-            if (type == TransactionType.ADMIN_SET) {
-                // Provider did not record a transaction for an absolute set; the
-                // before-balance is unknown and we do not fabricate one.
-                return;
+        if (result instanceof EconomyResult.Success success && !success.replayed()) {
+            for (Transaction entry : success.entries()) {
+                publish(() -> new EconomyTransactionEvent(annotate(entry, reason, metadata), caller, success.operationId()));
             }
-            transaction = synthesize(success, target, amount, type, reason, metadata);
-        } else if (!metadata.isEmpty()) {
-            transaction = withMetadata(transaction, metadata);
         }
-        events.publish(new EconomyTransactionEvent(transaction, caller));
+        return result;
     }
 
-    private Transaction synthesize(
-            EconomyResult.Success success, UUID target, BigDecimal amount, TransactionType type,
-            @Nullable String reason, Map<String, String> metadata) {
-
-        BigDecimal after = success.newBalance();
-        BigDecimal before = switch (type) {
-            case DEPOSIT, BANK_DEPOSIT, TRANSFER_IN -> after.subtract(amount);
-            case WITHDRAWAL, BANK_WITHDRAWAL, TRANSFER_OUT -> after.add(amount);
-            default -> after;
-        };
-        // actor is intentionally null: the CallerToken identifies the initiating
-        // plugin, not a player UUID, so there is no reliable player actor to record.
+    private static Transaction annotate(Transaction entry, @Nullable String reason, Map<String, String> metadata) {
+        boolean addReason = entry.reason() == null && reason != null;
+        boolean addMetadata = entry.metadata().isEmpty() && !metadata.isEmpty();
+        if (!addReason && !addMetadata) {
+            return entry;
+        }
         return new Transaction(
-                UUID.randomUUID(),
-                type,
-                null,
-                target,
-                success.currency(),
-                amount,
-                before,
-                after,
-                reason,
-                metadata,
-                Instant.now());
+                entry.id(), entry.type(), entry.actor(), entry.target(), entry.currency(), entry.amount(),
+                entry.balanceBefore(), entry.balanceAfter(),
+                addReason ? reason : entry.reason(),
+                addMetadata ? metadata : entry.metadata(),
+                entry.timestamp());
     }
 
-    private static Transaction withMetadata(Transaction original, Map<String, String> extra) {
-        Map<String, String> merged = new LinkedHashMap<>(original.metadata());
-        merged.putAll(extra);
-        return new Transaction(
-                original.id(), original.type(), original.actor(), original.target(), original.currency(),
-                original.amount(), original.balanceBefore(), original.balanceAfter(), original.reason(),
-                merged, original.timestamp());
+    private void publish(Event event) {
+        publish(() -> event);
+    }
+
+    private void publish(Supplier<Event> event) {
+        try {
+            events.publish(event.get());
+        } catch (VirtualMachineError error) {
+            throw error;
+        } catch (Throwable failure) {
+            logger.log(Level.WARNING, "Publishing an economy event for provider '" + delegate.getName()
+                    + "' failed; the result is returned unchanged", failure);
+        }
     }
 
     private static void requireDistinctAccounts(UUID from, UUID to) {

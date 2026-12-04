@@ -18,6 +18,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
  * Invocation handler behind every dispatch-decorated economy handle.
@@ -55,7 +56,22 @@ public final class DispatchInvocationHandler implements InvocationHandler {
      * @return a proxy implementing {@link Economy} plus the delegate's extension interfaces
      */
     public static @NotNull Economy decorate(@NotNull Economy delegate, @NotNull InterceptorBus interceptors, @NotNull EventPublisher events) {
-        EconomyDispatcher dispatcher = new EconomyDispatcher(delegate, interceptors, events);
+        return decorate(delegate, interceptors, events, Logger.getLogger("Conduit"));
+    }
+
+    /**
+     * Build a dispatch-decorated handle over {@code delegate} that declares only
+     * the Conduit economy interfaces the delegate genuinely implements.
+     *
+     * @param delegate     the raw provider
+     * @param interceptors the shared interceptor bus
+     * @param events       the event publisher
+     * @param logger       the logger for event publication failures
+     * @return a proxy implementing {@link Economy} plus the delegate's extension interfaces
+     */
+    public static @NotNull Economy decorate(@NotNull Economy delegate, @NotNull InterceptorBus interceptors,
+                                            @NotNull EventPublisher events, @NotNull Logger logger) {
+        EconomyDispatcher dispatcher = new EconomyDispatcher(delegate, interceptors, events, logger);
         List<Class<?>> interfaces = new ArrayList<>();
         interfaces.add(Economy.class);
         for (Class<?> extension : EXTENSION_INTERFACES) {

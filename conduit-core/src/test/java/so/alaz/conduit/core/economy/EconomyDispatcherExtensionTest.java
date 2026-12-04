@@ -12,6 +12,7 @@ import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
 import so.alaz.conduit.api.model.AccountEventType;
 import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.SimpleCurrency;
+import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
@@ -67,14 +68,16 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
-    void transfer_in_event_carries_real_recipient_balance() {
-        dispatcher.transfer(alice, bob, new BigDecimal("40.00")).join();
+    void transfer_in_event_is_the_provider_entry() {
+        EconomyResult result = dispatcher.transfer(alice, bob, new BigDecimal("40.00")).join();
 
+        Transaction providerEntry = ((EconomyResult.Success) result).entries().get(1);
         EconomyTransactionEvent in = events.ofType(EconomyTransactionEvent.class).stream()
                 .filter(e -> e.getTransaction().type() == TransactionType.TRANSFER_IN)
                 .findFirst().orElseThrow();
-        assertThat(in.getTransaction().balanceAfter()).isEqualByComparingTo("40.00");
+        assertThat(in.getTransaction()).isEqualTo(providerEntry);
         assertThat(in.getTransaction().balanceBefore()).isEqualByComparingTo("0.00");
+        assertThat(in.getTransaction().balanceAfter()).isEqualByComparingTo("40.00");
     }
 
     @Test
@@ -140,11 +143,12 @@ class EconomyDispatcherExtensionTest {
     @Test
     @SuppressWarnings("deprecation")
     void builder_metadata_is_carried_into_published_event() {
-        TransactionContext.supplyWith(Map.of("source", "quest-reward"),
+        EconomyResult result = TransactionContext.supplyWith(Map.of("source", "quest-reward"),
                 () -> dispatcher.deposit(alice, new BigDecimal("5.00"))).join();
 
         EconomyTransactionEvent event = events.ofType(EconomyTransactionEvent.class).get(0);
-        assertThat(event.getTransaction().metadata()).containsEntry("source", "quest-reward");
+        assertThat(event.getTransaction().metadata()).isEqualTo(Map.of("source", "quest-reward"));
+        assertThat(((EconomyResult.Success) result).transaction().metadata()).isEmpty();
     }
 
     /** A minimal base-only economy used to exercise the "unsupported interface" guard. */

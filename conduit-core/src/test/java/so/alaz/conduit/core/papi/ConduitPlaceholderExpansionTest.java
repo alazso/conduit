@@ -23,7 +23,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 class ConduitPlaceholderExpansionTest {
 
@@ -84,10 +83,10 @@ class ConduitPlaceholderExpansionTest {
                 });
         registry.register(Economy.class, flaky, plugin, ServicePriority.Normal);
 
-        Throwable first = catchThrowable(() -> expansion.onRequest(player, "balance"));
+        String first = expansion.onRequest(player, "balance");
         String second = expansion.onRequest(player, "balance");
 
-        assertThat(first).isSameAs(failure);
+        assertThat(first).isEqualTo(ConduitPlaceholderExpansion.LOADING);
         assertThat(second).isEqualTo(ConduitPlaceholderExpansion.LOADING);
         assertThat(balanceReads).hasValue(2);
         assertThat(expansion.onRequest(player, "balance")).isEqualTo("12.00");
