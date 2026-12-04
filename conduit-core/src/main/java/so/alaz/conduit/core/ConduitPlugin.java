@@ -31,6 +31,9 @@ public final class ConduitPlugin extends JavaPlugin {
     private static final URI LATEST_RELEASE_ENDPOINT =
             URI.create("https://api.github.com/repos/alazso/conduit/releases/latest");
 
+    /** Value of {@code metrics.enabled} when the config file does not set it. */
+    static final boolean METRICS_DEFAULT = true;
+
     private InterceptorBus interceptors;
     private ProviderRegistryImpl registry;
     private SchedulerAdapter scheduler;
@@ -116,7 +119,7 @@ public final class ConduitPlugin extends JavaPlugin {
     }
 
     private void startMetrics() {
-        if (!getConfig().getBoolean("metrics.enabled", false)) {
+        if (!getConfig().getBoolean("metrics.enabled", METRICS_DEFAULT)) {
             return;
         }
         this.metrics = new MetricsService(this, registry,
