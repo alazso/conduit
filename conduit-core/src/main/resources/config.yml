@@ -1,5 +1,5 @@
 # Conduit configuration.
-# A economy abstraction layer; most behaviour comes from the active
+# Conduit is an economy abstraction layer; most behaviour comes from the active
 # economy provider. These settings control Conduit's own runtime features.
 
 update-checker:
