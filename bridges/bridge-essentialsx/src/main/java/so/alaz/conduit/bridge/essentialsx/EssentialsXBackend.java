@@ -2,6 +2,7 @@ package so.alaz.conduit.bridge.essentialsx;
 
 import com.earth2me.essentials.api.Economy;
 import com.earth2me.essentials.api.NoLoanPermittedException;
+import com.earth2me.essentials.api.UserDoesNotExistException;
 import net.ess3.api.IEssentials;
 import net.ess3.api.MaxMoneyException;
 import org.jetbrains.annotations.NotNull;
@@ -62,6 +63,9 @@ public final class EssentialsXBackend implements EssentialsEconomyBackend {
         }
         try {
             Economy.setMoney(uuid, balance);
+        } catch (UserDoesNotExistException e) {
+            throw new EssentialsAccountMissingException("EssentialsX has no user for " + uuid
+                    + "; the balance is unchanged", e);
         } catch (NoLoanPermittedException e) {
             throw new EssentialsMinMoneyException("EssentialsX refuses a balance of " + balance.toPlainString()
                     + " for " + uuid + ": below min-money, or negative without essentials.eco.loan", e);

@@ -21,6 +21,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -37,11 +39,12 @@ import java.util.function.Supplier;
  * ({@code /pay}, {@code /eco}, and Vault consumers that call from the main
  * thread) on the server main thread, and in production the write executor is a
  * {@link HostThreadExecutor} on that thread, so a change of the bridge and a
- * change made there never interleave and neither overwrites the other. A change
- * another plugin makes on a different thread is not serialised by EssentialsX
- * itself and can still race with any writer. Changes of the bridge are also
- * serialised per account via {@link AccountLocks}; a transfer locks both
- * endpoints. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
+ * change made there never interleave. A change of the bridge requested while
+ * EssentialsX changes a balance, by a listener of its balance event, runs after
+ * the write of EssentialsX. A change another plugin makes on a different thread
+ * is not serialised by EssentialsX itself and can still race with any writer.
+ * Changes of the bridge are also serialised per account via
+ * {@link AccountLocks}; a transfer locks both endpoints. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
  * honoured for offline players that already have an EssentialsX account;
  * operations targeting a never-seen UUID resolve to
  * {@link EconomyResult.AccountNotFound} rather than throwing. The bridge never
@@ -56,20 +59,36 @@ import java.util.function.Supplier;
  * one without {@code essentials.eco.loan}, is
  * {@link EconomyResult.InsufficientFunds} for a withdrawal or a transfer debit
  * and {@code Rejected} with {@code essentialsx:min_money} for a deposit or a set. A host
- * setting that cannot be read is {@link EconomyResult.ProviderError}. A write
- * the host fails after it may have applied it is
- * {@link EconomyResult.Indeterminate}. A failed balance read completes the
- * future exceptionally.
+ * setting that cannot be read is {@link EconomyResult.ProviderError}, and a
+ * write for a UUID the host has no user for is
+ * {@link EconomyResult.AccountNotFound}. A write the host fails after it may
+ * have applied it is {@link EconomyResult.Indeterminate}. A failed balance read
+ * completes the future exceptionally.
+ *
+ * <p>A listener of the EssentialsX balance event can change the balance that
+ * EssentialsX writes, so the bridge reads every balance back after it writes
+ * it. A balance change whose balance cannot be read back, and a deposit, a
+ * withdrawal or a leg of a transfer whose balance reads back other than
+ * requested, is {@link EconomyResult.Indeterminate}, and the bridge leaves the
+ * balances as they are. A {@code set} reports the balance it reads back. The
+ * balances and the entries of a {@link EconomyResult.Success} are the ones read
+ * back.
  *
  * <p>A transfer is compensated, not atomic: the bridge writes the debit, then
  * the credit, and writes the debit back when the credit fails without having
  * been written. A transfer whose debit was written back is
- * {@link EconomyResult.ProviderError}. A transfer whose credit may have been
+ * {@link EconomyResult.ProviderError}, or {@code AccountNotFound} when the host
+ * has no user for the recipient. A transfer whose credit may have been
  * written, or whose debit could not be written back, is
  * {@link EconomyResult.Indeterminate}, and the bridge then leaves the balances
- * as they are. A completed transfer returns the {@code TRANSFER_OUT} and the
- * {@code TRANSFER_IN} entry, with the balances read and written under the locks
- * of both accounts.
+ * as they are. The recipient's balance is read after the debit is written. A
+ * completed transfer returns the {@code TRANSFER_OUT} and the
+ * {@code TRANSFER_IN} entry, with the balances read under the locks of both
+ * accounts.
+ *
+ * <p>A balance change that the write executor refuses because the bridge is
+ * shutting down is {@link EconomyResult.Rejected} with
+ * {@link EconomyResult.Rejected#SHUTTING_DOWN} and changes nothing.
  *
  * <p>EssentialsX creates an account when a player first joins and has no call
  * to create, delete or name one, so {@link #createAccount(UUID)},
@@ -210,13 +229,14 @@ public final class EssentialsXEconomy implements Economy {
                 return new EconomyResult.AccountNotFound(uuid);
             }
             BigDecimal before = backend.balance(uuid);
-            BigDecimal after = before.add(amount);
+            String operation = "deposit to " + uuid;
             try {
-                backend.setBalance(uuid, after);
+                backend.setBalance(uuid, before.add(amount));
             } catch (RuntimeException failure) {
-                return writeFailed("deposit to " + uuid, failure, null);
+                return writeFailed(uuid, operation, failure, null);
             }
-            return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
+            return readBack(uuid, before.add(amount), operation, after ->
+                    success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason)));
         }));
     }
 
@@ -239,14 +259,15 @@ public final class EssentialsXEconomy implements Economy {
             if (before.compareTo(amount) < 0) {
                 return new EconomyResult.InsufficientFunds(before, amount, currency);
             }
-            BigDecimal after = before.subtract(amount);
+            String operation = "withdrawal from " + uuid;
             try {
-                backend.setBalance(uuid, after);
+                backend.setBalance(uuid, before.subtract(amount));
             } catch (RuntimeException failure) {
-                return writeFailed("withdrawal from " + uuid, failure,
+                return writeFailed(uuid, operation, failure,
                         new EconomyResult.InsufficientFunds(before, amount, currency));
             }
-            return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
+            return readBack(uuid, before.subtract(amount), operation, after ->
+                    success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason)));
         }));
     }
 
@@ -257,14 +278,14 @@ public final class EssentialsXEconomy implements Economy {
                 return new EconomyResult.AccountNotFound(uuid);
             }
             BigDecimal before = backend.balance(uuid);
+            String operation = "balance set for " + uuid;
             try {
                 backend.setBalance(uuid, amount);
             } catch (RuntimeException failure) {
-                return writeFailed("balance set for " + uuid, failure, null);
+                return writeFailed(uuid, operation, failure, null);
             }
-            BigDecimal after = backend.balance(uuid);
-            return success(uuid, after,
-                    txn(TransactionType.ADMIN_SET, uuid, after.subtract(before).abs(), before, after, null));
+            return readBack(uuid, null, operation, after -> success(uuid, after,
+                    txn(TransactionType.ADMIN_SET, uuid, after.subtract(before).abs(), before, after, null)));
         }));
     }
 
@@ -293,35 +314,76 @@ public final class EssentialsXEconomy implements Economy {
             if (fromBefore.compareTo(amount) < 0) {
                 return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
             }
-            BigDecimal toBefore = backend.balance(to);
-            BigDecimal toAfter = toBefore.add(amount);
+            String creditLeg = "transfer credit to " + to;
+            String debitLeg = "transfer debit from " + from;
             BigDecimal max;
             try {
                 max = backend.maxBalance();
             } catch (RuntimeException failure) {
-                return writeFailed("transfer credit to " + to, failure, null);
+                return writeFailed(to, creditLeg, failure, null);
             }
-            if (toAfter.compareTo(max) > 0) {
-                return writeFailed("transfer credit to " + to, new EssentialsMaxMoneyException(
+            BigDecimal credited = backend.balance(to).add(amount);
+            if (credited.compareTo(max) > 0) {
+                return writeFailed(to, creditLeg, new EssentialsMaxMoneyException(
                         "max-money limit of " + max.toPlainString() + " refuses a balance of "
-                                + toAfter.toPlainString() + " for " + to + "; no balance was changed", null), null);
+                                + credited.toPlainString() + " for " + to + "; no balance was changed", null), null);
             }
-            BigDecimal fromAfter = fromBefore.subtract(amount);
             try {
-                backend.setBalance(from, fromAfter);
+                backend.setBalance(from, fromBefore.subtract(amount));
             } catch (RuntimeException failure) {
-                return writeFailed("transfer debit from " + from, failure,
+                return writeFailed(from, debitLeg, failure,
                         new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
             }
-            try {
-                backend.setBalance(to, toAfter);
-            } catch (RuntimeException creditFailure) {
-                return compensate(from, to, amount, fromBefore, toBefore, creditFailure);
-            }
+            return readBack(from, fromBefore.subtract(amount), debitLeg + "; nothing was credited",
+                    fromAfter -> credit(from, to, amount, fromBefore, fromAfter, reason));
+        }));
+    }
+
+    // Runs under the locks of both accounts, after the debit is written and read back.
+    private EconomyResult credit(UUID from, UUID to, BigDecimal amount, BigDecimal fromBefore,
+                                 BigDecimal fromAfter, @Nullable String reason) {
+        BigDecimal toBefore;
+        try {
+            toBefore = backend.balance(to);
+        } catch (RuntimeException readFailure) {
+            return new EconomyResult.Indeterminate(null, "EssentialsX wrote the transfer debit from " + from
+                    + " but the balance of " + to + " could not be read; the debit of " + amount
+                    + " was kept and nothing was credited: " + readFailure.getMessage(), readFailure);
+        }
+        try {
+            backend.setBalance(to, toBefore.add(amount));
+        } catch (RuntimeException creditFailure) {
+            return compensate(from, to, amount, fromBefore, toBefore, creditFailure);
+        }
+        return readBack(to, toBefore.add(amount), "transfer credit to " + to + "; the debit of " + amount
+                + " from " + from + " was kept", toAfter -> {
             Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason);
             Transaction in = txn(TransactionType.TRANSFER_IN, to, amount, toBefore, toAfter, reason);
             return new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false);
-        }));
+        });
+    }
+
+    /**
+     * Reads back a balance the bridge has just written. A balance that cannot be
+     * read, and a balance other than a non-null {@code expected}, which a listener
+     * of the EssentialsX balance event can cause, answer
+     * {@link EconomyResult.Indeterminate}.
+     */
+    private EconomyResult readBack(UUID account, @Nullable BigDecimal expected, String operation,
+                                   Function<BigDecimal, EconomyResult> written) {
+        BigDecimal after;
+        try {
+            after = backend.balance(account);
+        } catch (RuntimeException readFailure) {
+            return new EconomyResult.Indeterminate(null, "EssentialsX wrote the " + operation
+                    + ", and the balance could not be read back: " + readFailure.getMessage(), readFailure);
+        }
+        if (expected != null && after.compareTo(expected) != 0) {
+            return new EconomyResult.Indeterminate(null, "A listener of the EssentialsX balance event changed the "
+                    + operation + ": the balance of " + account + " reads " + after.toPlainString() + " instead of "
+                    + expected.toPlainString(), null);
+        }
+        return written.apply(after);
     }
 
     /**
@@ -353,6 +415,9 @@ public final class EssentialsXEconomy implements Economy {
                     + " and writing back the debit from " + from + " failed too; " + from
                     + " may be short by " + amount + ": " + creditFailure.getMessage(), creditFailure);
         }
+        if (creditFailure instanceof EssentialsAccountMissingException) {
+            return new EconomyResult.AccountNotFound(to);
+        }
         return new EconomyResult.ProviderError("EssentialsX failed the " + credit + "; the debit from " + from
                 + " was written back: " + creditFailure.getMessage(), creditFailure);
     }
@@ -371,16 +436,18 @@ public final class EssentialsXEconomy implements Economy {
     /**
      * Maps a failed balance write to a result.
      *
+     * @param account      the account written
      * @param operation    the write, for the message
      * @param failure      what the backend threw
      * @param belowMinimum the answer to a write refused for the host minimum, or
      *                     {@code null} to answer it {@code Rejected} with
      *                     {@code essentialsx:min_money}
      */
-    private static EconomyResult writeFailed(String operation, RuntimeException failure,
+    private static EconomyResult writeFailed(UUID account, String operation, RuntimeException failure,
                                              @Nullable EconomyResult belowMinimum) {
         String refused = "EssentialsX refused the " + operation + ": " + failure.getMessage();
         return switch (failure) {
+            case EssentialsAccountMissingException _ -> new EconomyResult.AccountNotFound(account);
             case EssentialsMaxMoneyException _ -> new EconomyResult.Rejected(MAX_MONEY, refused);
             case EssentialsMinMoneyException _ -> belowMinimum != null
                     ? belowMinimum
@@ -407,7 +474,12 @@ public final class EssentialsXEconomy implements Economy {
     }
 
     private CompletableFuture<EconomyResult> write(Supplier<EconomyResult> work) {
-        return CompletableFuture.supplyAsync(work, writes);
+        try {
+            return CompletableFuture.supplyAsync(work, writes);
+        } catch (RejectedExecutionException shutDown) {
+            return CompletableFuture.completedFuture(new EconomyResult.Rejected(EconomyResult.Rejected.SHUTTING_DOWN,
+                    "The EssentialsX bridge is shutting down; the balance change was not started"));
+        }
     }
 
     private EconomyResult.Success success(UUID account, BigDecimal newBalance, @Nullable Transaction txn) {

@@ -1278,7 +1278,7 @@ These ship as optional modules within the same repository, maintained by the cor
 
 | Bridge | Host | Notes |
 |--------|------|-------|
-| **EssentialsX** (`bridge-essentialsx`) | EssentialsX, built against 2.21.2 | One currency with two fractional digits. Writes run on the server main thread, where EssentialsX applies its own changes, under per-account bridge locks; reads run on an async thread |
+| **EssentialsX** (`bridge-essentialsx`) | EssentialsX, built against 2.21.2 | One currency with two fractional digits. Writes run on the server main thread, where EssentialsX applies its own changes, under per-account bridge locks, and each written balance is read back; reads run on an async thread |
 | **PlayerPoints** (`bridge-playerpoints`) | PlayerPoints, built against 3.3.3 | One whole-number currency, up to 2147483647. Calls run on an async thread under per-account bridge locks |
 
 Every bridge implements `so.alaz.conduit.api.economy.Economy` directly. There is no Vault consumer bridge: servers choose Conduit or Vault; running both as parallel economy abstractions is unsupported.
@@ -1297,7 +1297,7 @@ Every bridge implements `so.alaz.conduit.api.economy.Economy` directly. There is
 | Reads | A host read that throws fails the future. A UUID EssentialsX does not know reads as zero, with `hasAccount` false | A host read that throws fails the future. PlayerPoints answers a failed database read as 0, which the bridge cannot tell from a real zero |
 | Idempotency, history, banks, multi-currency, leaderboard | Not offered | Not offered |
 
-The bridge locks order the bridge's own calls only. A change made outside the bridge (EssentialsX `/eco`, PlayerPoints commands, other plugins) takes no bridge lock; on EssentialsX, the main-thread rule orders such a change against the bridge's writes when it runs on the main thread. `bridges/README.md` documents each bridge's behaviour and known limits in full.
+The bridge locks order the bridge's own calls only. A change made outside the bridge (EssentialsX `/eco`, PlayerPoints commands, other plugins) takes no bridge lock; on EssentialsX, the main-thread rule orders such a change against the bridge's writes when it runs on the main thread, and a bridge change requested by a listener of the EssentialsX balance event runs after EssentialsX writes. `bridges/README.md` documents each bridge's behaviour and known limits in full.
 
 Bridges for other economy plugins are backlog, not part of this design.
 

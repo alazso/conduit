@@ -11,7 +11,6 @@ import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -35,10 +34,12 @@ class EssentialsXHostWriteRaceTest {
     private static final BigDecimal FIVE = new BigDecimal("5.00");
 
     private final UUID alice = UUID.randomUUID();
+    private final UUID bob = UUID.randomUUID();
     private final HostBackend backend = new HostBackend();
 
     private volatile Thread mainThread;
     private ThreadPoolExecutor main;
+    private HostThreadExecutor writes;
     private EssentialsXEconomy economy;
 
     @BeforeEach
@@ -50,7 +51,8 @@ class EssentialsXHostWriteRaceTest {
         });
         backend.join(alice);
         backend.setBalance(alice, new BigDecimal("100.00"));
-        Executor writes = new HostThreadExecutor(() -> Thread.currentThread() == mainThread, main);
+        backend.join(bob);
+        writes = new HostThreadExecutor(() -> Thread.currentThread() == mainThread, main);
         economy = new EssentialsXEconomy(backend, Runnable::run, writes);
     }
 
@@ -123,6 +125,42 @@ class EssentialsXHostWriteRaceTest {
                 .isInstanceOfSatisfying(EconomyResult.Success.class,
                         success -> assertThat(success.newBalance()).isEqualByComparingTo("115.00"));
         assertThat(backend.stored(alice)).isEqualByComparingTo("115.00");
+    }
+
+    @Test
+    void change_requested_by_a_listener_of_a_host_change_lands_after_the_host_write() throws Exception {
+        AtomicReference<CompletableFuture<EconomyResult>> tax = new AtomicReference<>();
+        // EssentialsX reads, fires its balance event, then writes the value it computed before the event;
+        // a listener withdraws through the bridge, as an income tax plugin would.
+        Future<?> hostChange = main.submit(() -> {
+            BigDecimal before = backend.balance(alice);
+            writes.hostChangeStarted();
+            tax.set(economy.withdraw(alice, TEN));
+            writes.hostChangeFinished();
+            backend.setBalance(alice, before.add(new BigDecimal("50.00")));
+        });
+        hostChange.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        assertThat(tax.get().get(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isInstanceOfSatisfying(EconomyResult.Success.class,
+                success -> assertThat(success.newBalance()).isEqualByComparingTo("140.00"));
+        assertThat(backend.stored(alice)).isEqualByComparingTo("140.00");
+    }
+
+    @Test
+    void recipient_change_made_by_a_listener_of_the_debit_is_kept() throws Exception {
+        // A listener of the debit's balance event credits the recipient through EssentialsX itself.
+        backend.beforeNextWrite(() -> backend.setBalance(bob, backend.balance(bob).add(FIVE)));
+
+        EconomyResult result = main.submit(() -> economy.transfer(alice, bob, TEN).join())
+                .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success ->
+                assertThat(success.entries().get(1)).satisfies(in -> {
+                    assertThat(in.balanceBefore()).isEqualByComparingTo("5.00");
+                    assertThat(in.balanceAfter()).isEqualByComparingTo("15.00");
+                }));
+        assertThat(backend.stored(alice)).isEqualByComparingTo("90.00");
+        assertThat(backend.stored(bob)).isEqualByComparingTo("15.00");
     }
 
     // A host balance change: EssentialsX reads the balance, then writes the new absolute value.

@@ -38,6 +38,8 @@ public interface EssentialsEconomyBackend {
      *                                            minimum; nothing is written
      * @throws EssentialsEconomyDisabledException if the host economy is disabled;
      *                                            nothing is written
+     * @throws EssentialsAccountMissingException  if the host has no user for
+     *                                            the UUID; nothing is written
      * @throws EssentialsWriteFailedException     if the host fails the write after
      *                                            it may have applied it
      * @throws EssentialsBackendException         if a host setting the write

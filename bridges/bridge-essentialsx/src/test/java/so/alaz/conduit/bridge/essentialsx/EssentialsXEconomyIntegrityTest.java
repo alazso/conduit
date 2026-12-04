@@ -285,6 +285,134 @@ class EssentialsXEconomyIntegrityTest {
         }
     }
 
+    @Test
+    void deposit_and_withdrawal_whose_balance_a_listener_changed_are_Indeterminate_and_kept() {
+        UUID account = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(account, "100.00");
+        backend.listenerAdds(account, new BigDecimal("-1.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult deposit = economy.deposit(account, TEN).join();
+        EconomyResult withdrawal = economy.withdraw(account, TEN).join();
+
+        assertThat(deposit).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("reads 109.00 instead of 110.00"));
+        assertThat(withdrawal).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("reads 98.00 instead of 99.00"));
+        assertThat(backend.stored(account)).isEqualByComparingTo("98.00");
+    }
+
+    @Test
+    void transfer_whose_debit_a_listener_changed_is_Indeterminate_and_credits_nothing() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(from, "100.00");
+        backend.join(to);
+        backend.listenerAdds(from, new BigDecimal("2.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, TEN).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("nothing was credited"));
+        assertThat(backend.stored(from)).isEqualByComparingTo("92.00");
+        assertThat(backend.stored(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void transfer_whose_credit_a_listener_changed_is_Indeterminate_and_keeps_both_writes() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(from, "100.00");
+        backend.join(to);
+        backend.listenerAdds(to, new BigDecimal("-3.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, TEN).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("the debit of 10.00 from " + from
+                        + " was kept"));
+        assertThat(backend.stored(from)).isEqualByComparingTo("90.00");
+        assertThat(backend.stored(to)).isEqualByComparingTo("7.00");
+    }
+
+    @Test
+    void set_reports_the_balance_a_listener_changed() {
+        UUID account = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(account, "100.00");
+        backend.listenerAdds(account, new BigDecimal("5.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.set(account, new BigDecimal("25.00")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.newBalance()).isEqualByComparingTo("30.00");
+            assertThat(success.entries()).singleElement().satisfies(entry -> {
+                assertThat(entry.balanceAfter()).isEqualByComparingTo("30.00");
+                assertThat(entry.amount()).isEqualByComparingTo("70.00");
+            });
+        });
+    }
+
+    @Test
+    void balance_that_cannot_be_read_back_is_Indeterminate() {
+        UUID account = UUID.randomUUID();
+        AtomicInteger reads = new AtomicInteger();
+        // The read before the write succeeds; the read back fails.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public @NotNull BigDecimal balance(@NotNull UUID uuid) {
+                if (reads.incrementAndGet() % 2 == 0) {
+                    throw new EssentialsBackendException("simulated read failure", null);
+                }
+                return super.balance(uuid);
+            }
+        };
+        backend.join(account);
+        backend.setBalance(account, new BigDecimal("100.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult deposit = economy.deposit(account, TEN).join();
+        EconomyResult set = economy.set(account, new BigDecimal("50.00")).join();
+
+        assertThat(deposit).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("could not be read back"));
+        assertThat(set).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                indeterminate -> assertThat(indeterminate.message()).contains("could not be read back"));
+        assertThat(backend.stored(account)).isEqualByComparingTo("50.00");
+    }
+
+    @Test
+    void write_for_a_user_EssentialsX_no_longer_has_is_AccountNotFound() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // EssentialsX reports the user, then finds no user when it writes.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                if (uuid.equals(to)) {
+                    throw new EssentialsAccountMissingException("simulated missing user", null);
+                }
+                super.setBalance(uuid, balance);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult deposit = economy.deposit(to, TEN).join();
+        EconomyResult set = economy.set(to, TEN).join();
+        EconomyResult transfer = economy.transfer(from, to, TEN).join();
+
+        assertThat(deposit).isEqualTo(new EconomyResult.AccountNotFound(to));
+        assertThat(set).isEqualTo(new EconomyResult.AccountNotFound(to));
+        assertThat(transfer).isEqualTo(new EconomyResult.AccountNotFound(to));
+        assertThat(backend.stored(from)).isEqualByComparingTo("100.00");
+        assertThat(backend.stored(to)).isEqualByComparingTo("0.00");
+    }
+
     private static FakeEssentialsBackend funded(UUID account, String balance) {
         FakeEssentialsBackend backend = new FakeEssentialsBackend();
         backend.join(account);

@@ -19,11 +19,14 @@ import java.util.concurrent.Executor;
  * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
  * a {@link LinkageError} there disables the bridge before any 1.1 type is
  * used. Registration is the last step of {@code onEnable} and unregistration
- * the first step of {@code onDisable}.
+ * the first step of {@code onDisable}. {@code onDisable} then runs the balance
+ * changes still waiting for a tick, on the disabling thread, because the
+ * scheduler drops the tasks of a disabled plugin.
  */
 public final class EssentialsXBridgePlugin extends JavaPlugin {
 
     private EssentialsXEconomy economy;
+    private HostThreadExecutor writes;
 
     @Override
     public void onEnable() {
@@ -53,8 +56,9 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
         }
 
         Executor reads = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
-        Executor writes = new HostThreadExecutor(getServer()::isPrimaryThread,
+        this.writes = new HostThreadExecutor(getServer()::isPrimaryThread,
                 task -> getServer().getGlobalRegionScheduler().execute(this, task));
+        getServer().getPluginManager().registerEvents(new HostBalanceChangeListener(writes), this);
         this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), reads, writes);
 
         getComponentLogger().info(Component.text(
@@ -66,6 +70,9 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
     public void onDisable() {
         if (economy != null) {
             Conduit.getRegistry().unregister(economy);
+        }
+        if (writes != null) {
+            writes.close();
         }
     }
 }
