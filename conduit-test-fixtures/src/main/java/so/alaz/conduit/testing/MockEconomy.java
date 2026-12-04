@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * In-memory, fully-featured economy for tests. A native provider: it extends
@@ -50,7 +51,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * carries the request's actor, reason and metadata. A keyed request runs at
  * most once per {@code (account, operationId)} pair; a resubmission with the
  * same kind, counterparty, amount and currency returns the original result,
- * and one with different parameters completes exceptionally with
+ * a success marked {@link EconomyResult.Success#replayed() replayed}, and one
+ * with different parameters completes exceptionally with
  * {@link IdempotencyMismatchException}.
  *
  * <p>All operations complete synchronously (the returned futures are already
@@ -159,11 +161,25 @@ public final class MockEconomy extends AbstractEconomyProvider
         }
         Object fingerprint = IdempotencyStore.fingerprint(request.kind(), String.valueOf(request.counterparty()),
                 request.amount().stripTrailingZeros(), request.currency().id());
+        AtomicBoolean fresh = new AtomicBoolean();
+        EconomyResult result;
         try {
-            return done(idempotency.execute(request.account(), operationId, fingerprint, () -> apply(request)));
+            result = idempotency.execute(request.account(), operationId, fingerprint, () -> {
+                fresh.set(true);
+                return apply(request);
+            });
         } catch (IdempotencyMismatchException e) {
             return CompletableFuture.failedFuture(e);
         }
+        return done(fresh.get() ? result : replayed(result));
+    }
+
+    private static EconomyResult replayed(EconomyResult stored) {
+        if (!(stored instanceof EconomyResult.Success success)) {
+            return stored;
+        }
+        return new EconomyResult.Success(success.account(), success.currency(), success.newBalance(),
+                success.transaction(), success.entries(), success.operationId(), true);
     }
 
     private EconomyResult apply(MutationRequest request) {

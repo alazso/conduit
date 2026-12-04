@@ -14,6 +14,7 @@ import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionContext;
+import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
 import so.alaz.conduit.api.model.Currency;
@@ -94,6 +95,7 @@ class DispatchPipelineTest {
                 new Route("reason", economy -> economy.deposit(ALICE, TEN, "route")),
                 new Route("currency", economy -> ((MultiCurrencyEconomy) economy).deposit(ALICE, TEN, economy.defaultCurrency())),
                 new Route("static facade", economy -> Conduit.deposit(ALICE, TEN, "route")),
+                new Route("keyed", economy -> ((TransactionalEconomy) economy).depositIdempotent(ALICE, TEN, UUID.randomUUID())),
                 new Route("direct execute", economy -> economy.execute(request(MutationRequest.Kind.DEPOSIT, null, economy))));
     }
 
@@ -103,6 +105,7 @@ class DispatchPipelineTest {
                 new Route("reason", economy -> economy.transfer(ALICE, BOB, TEN, "route")),
                 new Route("currency", economy -> ((MultiCurrencyEconomy) economy).transfer(ALICE, BOB, TEN, economy.defaultCurrency())),
                 new Route("static facade", economy -> Conduit.transfer(ALICE, BOB, TEN, "route")),
+                new Route("keyed", economy -> ((TransactionalEconomy) economy).transferIdempotent(ALICE, BOB, TEN, UUID.randomUUID())),
                 new Route("direct execute", economy -> economy.execute(request(MutationRequest.Kind.TRANSFER, BOB, economy))));
     }
 
@@ -145,6 +148,59 @@ class DispatchPipelineTest {
         assertThat(contexts.get(0).request().counterparty()).isEqualTo(BOB);
         assertThat(events.ofType(EconomyTransactionEvent.class)).extracting(event -> event.getTransaction().type())
                 .containsExactly(TransactionType.TRANSFER_OUT, TransactionType.TRANSFER_IN);
+    }
+
+    @Test
+    void keyed_transfer_runs_the_recipient_leg_interceptor() {
+        MockEconomy backing = funded();
+        TransactionalEconomy handle = (TransactionalEconomy) handleOver(backing);
+        interceptors.register(context -> !(context.type() == TransactionType.TRANSFER_IN && BOB.equals(context.target())),
+                TestPlugins.named("Frozen"), ServicePriority.Low);
+
+        EconomyResult plain = handle.transfer(ALICE, BOB, TEN).join();
+        EconomyResult keyed = handle.transferIdempotent(ALICE, BOB, TEN, UUID.randomUUID()).join();
+
+        assertThat(List.of(plain, keyed)).allSatisfy(result -> assertThat(result)
+                .isInstanceOfSatisfying(EconomyResult.Rejected.class,
+                        rejected -> assertThat(rejected.code()).isEqualTo(EconomyResult.Rejected.INTERCEPTOR_VETO)));
+        assertThat(backing.getBalance(ALICE).join().amount()).isEqualByComparingTo("100.00");
+        assertThat(backing.getBalance(BOB).join().amount()).isEqualByComparingTo("0");
+        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    }
+
+    @Test
+    void keyed_request_to_non_transactional_provider_answers_Unsupported_without_calling_it() {
+        ScriptedEconomy provider = new ScriptedEconomy();
+        Economy handle = handleOver(provider);
+
+        EconomyResult result = handle.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null, TEN,
+                handle.defaultCurrency(), UUID.randomUUID(), null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+
+        assertThat(handle).isNotInstanceOf(TransactionalEconomy.class);
+        assertThat(result).isEqualTo(new EconomyResult.Unsupported("idempotency"));
+        assertThat(provider.calls()).isEmpty();
+        assertThat(contexts).isEmpty();
+        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    }
+
+    @Test
+    void replay_publishes_no_event() {
+        MockEconomy backing = funded();
+        TransactionalEconomy handle = (TransactionalEconomy) handleOver(backing);
+        UUID operationId = UUID.randomUUID();
+
+        EconomyResult first = handle.transferIdempotent(ALICE, BOB, TEN, operationId).join();
+        EconomyResult replay = handle.transferIdempotent(ALICE, BOB, TEN, operationId).join();
+
+        assertThat(first).isInstanceOfSatisfying(EconomyResult.Success.class,
+                success -> assertThat(success.replayed()).isFalse());
+        assertThat(replay).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.replayed()).isTrue();
+            assertThat(success.entries()).isEqualTo(((EconomyResult.Success) first).entries());
+        });
+        assertThat(events.ofType(EconomyTransactionEvent.class)).hasSize(2)
+                .allSatisfy(event -> assertThat(event.getOperationId()).isEqualTo(operationId));
+        assertThat(backing.getBalance(ALICE).join().amount()).isEqualByComparingTo("90.00");
     }
 
     static Stream<Arguments> checkPairs() {

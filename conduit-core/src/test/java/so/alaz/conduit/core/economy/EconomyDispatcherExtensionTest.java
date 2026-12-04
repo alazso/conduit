@@ -27,6 +27,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * Covers the dispatcher's totality over the extension interfaces, the two-leg
@@ -101,9 +102,19 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
-    void idempotent_deposit_does_not_publish_transaction_event() {
-        dispatcher.depositIdempotent(alice, new BigDecimal("10.00"), UUID.randomUUID()).join();
-        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    void fresh_keyed_success_publishes_one_event_per_entry() {
+        UUID deposit = UUID.randomUUID();
+        UUID transfer = UUID.randomUUID();
+
+        dispatcher.depositIdempotent(alice, new BigDecimal("10.00"), deposit).join();
+        dispatcher.transferIdempotent(alice, bob, new BigDecimal("5.00"), transfer).join();
+
+        assertThat(events.ofType(EconomyTransactionEvent.class))
+                .extracting(e -> e.getTransaction().type(), EconomyTransactionEvent::getOperationId)
+                .containsExactly(
+                        tuple(TransactionType.DEPOSIT, deposit),
+                        tuple(TransactionType.TRANSFER_OUT, transfer),
+                        tuple(TransactionType.TRANSFER_IN, transfer));
     }
 
     @Test

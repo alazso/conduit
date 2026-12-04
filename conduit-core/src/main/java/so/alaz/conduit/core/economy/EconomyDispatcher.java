@@ -39,7 +39,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -48,9 +47,10 @@ import java.util.logging.Logger;
  * Decorates an {@link Economy} provider with Conduit's dispatch pipeline.
  *
  * <p>Every money mutation on a handle (the base mutation methods, the
- * {@link MultiCurrencyEconomy} overloads, the {@code Conduit} static methods
- * that delegate to them, and a direct {@link #execute(MutationRequest)}) is one
- * {@link MutationRequest} that passes these steps in order:
+ * {@link MultiCurrencyEconomy} overloads, the {@link TransactionalEconomy}
+ * keyed methods, the {@code Conduit} static methods that delegate to them, and
+ * a direct {@link #execute(MutationRequest)}) is one {@link MutationRequest}
+ * that passes these steps in order:
  * <ol>
  *   <li>the request is built; its invariants throw synchronously. A
  *       convenience method takes the caller from {@link CallerToken#current()}
@@ -77,7 +77,8 @@ import java.util.logging.Logger;
  *   <li>the outcome is normalised by {@link Outcomes}; an {@code Indeterminate}
  *       built there carries the request's operation id;</li>
  *   <li>one {@link EconomyTransactionEvent} is published per entry of a fresh
- *       {@link EconomyResult.Success}, and none for any other outcome.</li>
+ *       {@link EconomyResult.Success}, and none for a replayed success or any
+ *       other outcome.</li>
  * </ol>
  * Steps 2 to 5 are evaluated in that order and the first failing check
  * decides the answer. No outcome is retried.
@@ -338,24 +339,17 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.DEPOSIT, operationId,
-                checked -> tx.depositIdempotent(uuid, checked, operationId));
+        return run(keyed(MutationRequest.Kind.DEPOSIT, uuid, null, amount, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.WITHDRAWAL, operationId,
-                checked -> tx.withdrawIdempotent(uuid, checked, operationId));
+        return run(keyed(MutationRequest.Kind.WITHDRAW, uuid, null, amount, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
-        TransactionalEconomy tx = transactional();
-        requireDistinctAccounts(from, to);
-        return idempotent(from, amount, TransactionType.TRANSFER_OUT, operationId,
-                checked -> tx.transferIdempotent(from, to, checked, operationId));
+        return run(keyed(MutationRequest.Kind.TRANSFER, from, to, amount, operationId));
     }
 
     // --- Banking ---
@@ -444,13 +438,28 @@ public final class EconomyDispatcher implements
 
     // --- Shared dispatch ---
 
-    @SuppressWarnings("deprecation")
     private static MutationRequest convenience(
             MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty, @Nullable BigDecimal amount,
             Currency currency, @Nullable String reason) {
 
+        return request(kind, account, counterparty, amount, currency, null, reason);
+    }
+
+    private MutationRequest keyed(
+            MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty, @Nullable BigDecimal amount,
+            UUID operationId) {
+
+        return request(kind, account, counterparty, amount, defaultCurrency(),
+                Objects.requireNonNull(operationId, "operationId"), null);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static MutationRequest request(
+            MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty, @Nullable BigDecimal amount,
+            Currency currency, @Nullable UUID operationId, @Nullable String reason) {
+
         AmountValidator.requirePresent(amount);
-        return new MutationRequest(kind, account, counterparty, amount, currency, null, null, reason,
+        return new MutationRequest(kind, account, counterparty, amount, currency, operationId, null, reason,
                 TransactionContext.currentMetadata(), CallerToken.current());
     }
 
@@ -534,19 +543,6 @@ public final class EconomyDispatcher implements
                 .thenApply(result -> publishEntries(result, caller, reason, metadata));
     }
 
-    private CompletableFuture<EconomyResult> idempotent(
-            UUID target, BigDecimal requested, TransactionType type, UUID operationId,
-            Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
-
-        BigDecimal amount = AmountValidator.validateMagnitude(requested, defaultCurrency());
-        CallerToken caller = CallerToken.current();
-
-        if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller, null))) {
-            return vetoed();
-        }
-        return Outcomes.normalise(() -> op.apply(amount), operationId);
-    }
-
     private static CompletableFuture<EconomyResult> vetoed() {
         return CompletableFuture.completedFuture(new EconomyResult.Rejected(
                 EconomyResult.Rejected.INTERCEPTOR_VETO, "Aborted by pre-authorisation interceptor"));
@@ -589,12 +585,6 @@ public final class EconomyDispatcher implements
         } catch (Throwable failure) {
             logger.log(Level.WARNING, "Publishing an economy event for provider '" + delegate.getName()
                     + "' failed; the result is returned unchanged", failure);
-        }
-    }
-
-    private static void requireDistinctAccounts(UUID from, UUID to) {
-        if (from.equals(to)) {
-            throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
     }
 
