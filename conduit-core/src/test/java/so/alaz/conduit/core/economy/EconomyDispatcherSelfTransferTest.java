@@ -97,12 +97,12 @@ class EconomyDispatcherSelfTransferTest {
 
         dispatcher.transfer(alice, bob, TEN).join();
 
-        assertThat(providerCalls).contains("transfer");
+        assertThat(providerCalls).contains("execute");
         assertThat(backing.getBalance(bob).join().amount()).isEqualByComparingTo("10");
     }
 
     private void assertNothingHappened() {
-        assertThat(providerCalls).isEmpty();
+        assertThat(providerCalls).isSubsetOf("defaultCurrency");
         assertThat(interceptorCalls).hasValue(0);
         assertThat(events.events()).isEmpty();
         assertThat(backing.getBalance(alice).join().amount()).isEqualByComparingTo("100.00");

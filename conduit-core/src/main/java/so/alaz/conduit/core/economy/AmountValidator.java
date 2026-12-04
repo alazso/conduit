@@ -44,7 +44,7 @@ public final class AmountValidator {
      *                                  above the maximum, or over-scaled
      */
     public static @NotNull BigDecimal validateMagnitude(@Nullable BigDecimal amount, @NotNull Currency currency) {
-        requireNonNull(amount);
+        requirePresent(amount);
         if (amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException(
                     "Amount must be positive (negative is not implicit reversal; zero is a no-op caller bug)");
@@ -64,7 +64,7 @@ public final class AmountValidator {
      *                                  above the maximum, or over-scaled
      */
     public static @NotNull BigDecimal validateAbsolute(@Nullable BigDecimal amount, @NotNull Currency currency) {
-        requireNonNull(amount);
+        requirePresent(amount);
         if (amount.compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException("set() amount must be non-negative");
         }
@@ -93,7 +93,13 @@ public final class AmountValidator {
         return amount;
     }
 
-    private static void requireNonNull(@Nullable BigDecimal amount) {
+    /**
+     * Refuse a missing amount.
+     *
+     * @param amount the amount
+     * @throws IllegalArgumentException if {@code amount} is null
+     */
+    static void requirePresent(@Nullable BigDecimal amount) {
         if (amount == null) {
             throw new IllegalArgumentException("Amount cannot be null");
         }

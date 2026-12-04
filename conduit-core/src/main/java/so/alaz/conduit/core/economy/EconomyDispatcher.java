@@ -11,6 +11,7 @@ import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.economy.LeaderboardEconomy;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
+import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.event.EconomyAccountEvent;
@@ -44,35 +45,50 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Decorates an {@link Economy} provider with Conduit's cross-cutting dispatch
- * behaviour:
+ * Decorates an {@link Economy} provider with Conduit's dispatch pipeline.
  *
- * <ul>
- *   <li>synchronous amount validation at the call boundary;</li>
- *   <li>synchronous refusal of a transfer whose source equals its destination;</li>
- *   <li>a synchronous pre-authorisation interceptor pass before the provider is called;</li>
- *   <li>normalisation of every provider failure by {@link Outcomes};</li>
- *   <li>one post-commit {@link EconomyTransactionEvent} per entry of a fresh
+ * <p>Every money mutation on a handle (the base mutation methods, the
+ * {@link MultiCurrencyEconomy} overloads, the {@code Conduit} static methods
+ * that delegate to them, and a direct {@link #execute(MutationRequest)}) is one
+ * {@link MutationRequest} that passes these steps in order:
+ * <ol>
+ *   <li>the request is built; its invariants throw synchronously. A
+ *       convenience method takes the caller from {@link CallerToken#current()}
+ *       and the metadata from {@link TransactionContext}, and refuses a null
+ *       amount with {@link IllegalArgumentException};</li>
+ *   <li>a retired handle answers {@code Rejected(provider_retired)};</li>
+ *   <li>a request with an operation id on a provider that is not a
+ *       {@link TransactionalEconomy} answers {@code Unsupported("idempotency")};</li>
+ *   <li>the currency is passed to the provider unchanged;</li>
+ *   <li>the amount is validated and normalised by {@link AmountValidator}
+ *       against the request's currency; a failure throws
+ *       {@link IllegalArgumentException} synchronously;</li>
+ *   <li>the interceptors run on the submitting thread, one context per affected
+ *       account, each carrying the request; a veto answers
+ *       {@code Rejected(interceptor_veto)};</li>
+ *   <li>{@code execute} of the provider is called on the submitting thread
+ *       before this method returns;</li>
+ *   <li>the outcome is normalised by {@link Outcomes}; an {@code Indeterminate}
+ *       built there carries the request's operation id;</li>
+ *   <li>one {@link EconomyTransactionEvent} is published per entry of a fresh
  *       {@link EconomyResult.Success}, and none for any other outcome.</li>
- * </ul>
+ * </ol>
+ * Steps 2 to 5 are evaluated in that order and the first failing check
+ * decides the answer. No outcome is retried.
+ *
+ * <p>An event carries a copy of the provider's entry that takes the request's
+ * reason only when the entry has none, and the request's metadata only when the
+ * entry has none; ids, amounts and balances are the provider's. A failed
+ * publication is logged and never changes the result.
  *
  * <p>The dispatcher implements <em>every</em> Conduit economy interface
  * ({@link MultiCurrencyEconomy}, {@link TransactionalEconomy},
- * {@link BankingEconomy}, {@link LeaderboardEconomy}) and routes each mutating
- * method through the same pipeline, so dispatch is uniform regardless of which
- * interface a consumer resolves. Extension methods delegate only when the
- * wrapped provider actually implements the interface; calling one against a
- * provider that does not throws {@link UnsupportedOperationException} with a
- * clear message rather than a {@link ClassCastException}. The registry hands out
- * this dispatcher only for interfaces the delegate genuinely supports (resolution
- * is by registered type), so the guards are defensive against manual casts.
- *
- * <p>The caller identity and builder metadata are captured synchronously (from
- * the {@link CallerToken} / {@link TransactionContext} scopes) before the
- * provider is called. An event carries a copy of the provider's entry that takes
- * the call's reason only when the entry has none, and the captured metadata only
- * when the entry has none; ids, amounts and balances are the provider's. A
- * failed publication is logged and never changes the result.
+ * {@link BankingEconomy}, {@link LeaderboardEconomy}). Extension reads delegate
+ * only when the wrapped provider implements the interface; calling one against
+ * a provider that does not throws {@link UnsupportedOperationException} rather
+ * than a {@link ClassCastException}. The registry hands out this dispatcher only
+ * behind a handle that declares the interfaces the delegate implements, so the
+ * guards are defensive against manual casts.
  */
 @ApiStatus.Internal
 public final class EconomyDispatcher implements
@@ -82,6 +98,7 @@ public final class EconomyDispatcher implements
     private final InterceptorBus interceptors;
     private final EventPublisher events;
     private final Logger logger;
+    private volatile boolean retired;
 
     /**
      * Create a dispatcher that logs publication failures to the {@code Conduit}
@@ -114,6 +131,15 @@ public final class EconomyDispatcher implements
      */
     public @NotNull Economy delegate() {
         return delegate;
+    }
+
+    /**
+     * Retire this dispatcher. Every later mutation answers
+     * {@code Rejected(provider_retired)} without reaching the delegate; a call
+     * already past the check completes with the provider's outcome.
+     */
+    void retire() {
+        retired = true;
     }
 
     // --- Pass-through, non-mutating ---
@@ -212,58 +238,48 @@ public final class EconomyDispatcher implements
         });
     }
 
-    // --- Base mutations (validation + interceptor + transaction events) ---
+    // --- Single entry point ---
+
+    @Override
+    public @NotNull CompletableFuture<EconomyResult> execute(@NotNull MutationRequest request) {
+        return run(Objects.requireNonNull(request, "request"));
+    }
+
+    // --- Base mutations ---
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return depositInternal(uuid, amount, null);
+        return run(convenience(MutationRequest.Kind.DEPOSIT, uuid, null, amount, defaultCurrency(), null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull String reason) {
-        return depositInternal(uuid, amount, reason);
-    }
-
-    private CompletableFuture<EconomyResult> depositInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
-        return mutate(uuid, checked, defaultCurrency(), TransactionType.DEPOSIT, reason,
-                reason == null ? () -> delegate.deposit(uuid, checked) : () -> delegate.deposit(uuid, checked, reason));
+        return run(convenience(MutationRequest.Kind.DEPOSIT, uuid, null, amount, defaultCurrency(), reason));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return withdrawInternal(uuid, amount, null);
+        return run(convenience(MutationRequest.Kind.WITHDRAW, uuid, null, amount, defaultCurrency(), null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull String reason) {
-        return withdrawInternal(uuid, amount, reason);
-    }
-
-    private CompletableFuture<EconomyResult> withdrawInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
-        return mutate(uuid, checked, defaultCurrency(), TransactionType.WITHDRAWAL, reason,
-                reason == null ? () -> delegate.withdraw(uuid, checked) : () -> delegate.withdraw(uuid, checked, reason));
+        return run(convenience(MutationRequest.Kind.WITHDRAW, uuid, null, amount, defaultCurrency(), reason));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        BigDecimal checked = AmountValidator.validateAbsolute(amount, defaultCurrency());
-        return mutate(uuid, checked, defaultCurrency(), TransactionType.ADMIN_SET, null, () -> delegate.set(uuid, checked));
+        return run(convenience(MutationRequest.Kind.SET, uuid, null, amount, defaultCurrency(), null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
-        requireDistinctAccounts(from, to);
-        return transferInternal(from, to, amount, defaultCurrency(), null,
-                checked -> delegate.transfer(from, to, checked));
+        return run(convenience(MutationRequest.Kind.TRANSFER, from, to, amount, defaultCurrency(), null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason) {
-        requireDistinctAccounts(from, to);
-        return transferInternal(from, to, amount, defaultCurrency(), reason,
-                checked -> delegate.transfer(from, to, checked, reason));
+        return run(convenience(MutationRequest.Kind.TRANSFER, from, to, amount, defaultCurrency(), reason));
     }
 
     // --- Multi-currency ---
@@ -287,23 +303,17 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
-        MultiCurrencyEconomy multi = multi();
-        return mutate(uuid, checked, currency, TransactionType.DEPOSIT, null, () -> multi.deposit(uuid, checked, currency));
+        return run(convenience(MutationRequest.Kind.DEPOSIT, uuid, null, amount, currency, null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
-        MultiCurrencyEconomy multi = multi();
-        return mutate(uuid, checked, currency, TransactionType.WITHDRAWAL, null, () -> multi.withdraw(uuid, checked, currency));
+        return run(convenience(MutationRequest.Kind.WITHDRAW, uuid, null, amount, currency, null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
-        MultiCurrencyEconomy multi = multi();
-        return transferInternal(from, to, checked, currency, null, normalised -> multi.transfer(from, to, normalised, currency));
+        return run(convenience(MutationRequest.Kind.TRANSFER, from, to, amount, currency, null));
     }
 
     // --- Transactional ---
@@ -370,7 +380,7 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
         BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return mutate(depositor, checked, defaultCurrency(), TransactionType.BANK_DEPOSIT, null,
+        return bankMutate(depositor, checked, defaultCurrency(), TransactionType.BANK_DEPOSIT, null,
                 () -> banking.bankDeposit(name, depositor, checked));
     }
 
@@ -378,7 +388,7 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
         BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return mutate(withdrawer, checked, defaultCurrency(), TransactionType.BANK_WITHDRAWAL, null,
+        return bankMutate(withdrawer, checked, defaultCurrency(), TransactionType.BANK_WITHDRAWAL, null,
                 () -> banking.bankWithdraw(name, withdrawer, checked));
     }
 
@@ -429,7 +439,60 @@ public final class EconomyDispatcher implements
     // --- Shared dispatch ---
 
     @SuppressWarnings("deprecation")
-    private CompletableFuture<EconomyResult> mutate(
+    private static MutationRequest convenience(
+            MutationRequest.Kind kind, UUID account, @Nullable UUID counterparty, @Nullable BigDecimal amount,
+            Currency currency, @Nullable String reason) {
+
+        AmountValidator.requirePresent(amount);
+        return new MutationRequest(kind, account, counterparty, amount, currency, null, null, reason,
+                TransactionContext.currentMetadata(), CallerToken.current());
+    }
+
+    private CompletableFuture<EconomyResult> run(MutationRequest submitted) {
+        if (retired) {
+            return CompletableFuture.completedFuture(new EconomyResult.Rejected(
+                    EconomyResult.Rejected.PROVIDER_RETIRED, "The provider behind this handle is no longer registered"));
+        }
+        if (submitted.operationId() != null && !(delegate instanceof TransactionalEconomy)) {
+            return CompletableFuture.completedFuture(new EconomyResult.Unsupported("idempotency"));
+        }
+        MutationRequest request = validated(submitted);
+        if (!authorised(request)) {
+            return vetoed();
+        }
+        return Outcomes.normalise(() -> delegate.execute(request), request.operationId())
+                .thenApply(result -> publishEntries(result, request.caller(), request.reason(), request.metadata()));
+    }
+
+    private static MutationRequest validated(MutationRequest request) {
+        BigDecimal amount = request.kind() == MutationRequest.Kind.SET
+                ? AmountValidator.validateAbsolute(request.amount(), request.currency())
+                : AmountValidator.validateMagnitude(request.amount(), request.currency());
+        if (amount.equals(request.amount())) {
+            return request;
+        }
+        return new MutationRequest(request.kind(), request.account(), request.counterparty(), amount,
+                request.currency(), request.operationId(), request.actor(), request.reason(), request.metadata(),
+                request.caller());
+    }
+
+    private boolean authorised(MutationRequest request) {
+        return switch (request.kind()) {
+            case DEPOSIT -> authorised(request, request.account(), TransactionType.DEPOSIT);
+            case WITHDRAW -> authorised(request, request.account(), TransactionType.WITHDRAWAL);
+            case SET -> authorised(request, request.account(), TransactionType.ADMIN_SET);
+            case TRANSFER -> authorised(request, request.account(), TransactionType.TRANSFER_OUT)
+                    && authorised(request, Objects.requireNonNull(request.counterparty()), TransactionType.TRANSFER_IN);
+        };
+    }
+
+    private boolean authorised(MutationRequest request, UUID target, TransactionType type) {
+        return interceptors.preAuthorize(
+                new InterceptContext(target, request.amount(), type, request.currency(), request.caller(), request));
+    }
+
+    @SuppressWarnings("deprecation")
+    private CompletableFuture<EconomyResult> bankMutate(
             UUID target, BigDecimal amount, Currency currency, TransactionType type, @Nullable String reason,
             Supplier<CompletableFuture<EconomyResult>> op) {
 
@@ -441,30 +504,6 @@ public final class EconomyDispatcher implements
         }
 
         return Outcomes.normalise(op, null)
-                .thenApply(result -> publishEntries(result, caller, reason, metadata));
-    }
-
-    /**
-     * Transfers run the interceptor for both legs ({@code TRANSFER_OUT} for the
-     * source and {@code TRANSFER_IN} for the recipient), so either endpoint can
-     * be vetoed.
-     */
-    @SuppressWarnings("deprecation")
-    private CompletableFuture<EconomyResult> transferInternal(
-            UUID from, UUID to, BigDecimal requested, Currency currency, @Nullable String reason,
-            Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
-
-        requireDistinctAccounts(from, to);
-        BigDecimal amount = AmountValidator.validateMagnitude(requested, currency);
-        CallerToken caller = CallerToken.current();
-        Map<String, String> metadata = TransactionContext.currentMetadata();
-
-        if (!interceptors.preAuthorize(new InterceptContext(from, amount, TransactionType.TRANSFER_OUT, currency, caller, null))
-                || !interceptors.preAuthorize(new InterceptContext(to, amount, TransactionType.TRANSFER_IN, currency, caller, null))) {
-            return vetoed();
-        }
-
-        return Outcomes.normalise(() -> op.apply(amount), null)
                 .thenApply(result -> publishEntries(result, caller, reason, metadata));
     }
 

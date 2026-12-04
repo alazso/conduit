@@ -3,6 +3,7 @@ package so.alaz.conduit.core.economy;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.result.EconomyResult;
@@ -15,7 +16,6 @@ import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,7 +25,6 @@ class AmountValidatorTest {
 
     private static final Currency TWO_DECIMALS = SimpleCurrency.ofDefault("coins", "$", 2);
     private static final Currency ZERO_DECIMALS = SimpleCurrency.ofDefault("points", "P", 0);
-    private static final Set<String> MUTATIONS = Set.of("deposit", "withdraw", "set", "transfer");
 
     private final UUID alice = UUID.randomUUID();
     private final List<BigDecimal> providerAmounts = new ArrayList<>();
@@ -118,12 +117,8 @@ class AmountValidatorTest {
                 .build();
         Economy recording = (Economy) Proxy.newProxyInstance(Economy.class.getClassLoader(),
                 new Class<?>[]{Economy.class}, (proxy, method, args) -> {
-                    if (args != null && MUTATIONS.contains(method.getName())) {
-                        for (Object arg : args) {
-                            if (arg instanceof BigDecimal amount) {
-                                providerAmounts.add(amount);
-                            }
-                        }
+                    if (method.getName().equals("execute") && args[0] instanceof MutationRequest request) {
+                        providerAmounts.add(request.amount());
                     }
                     try {
                         return method.invoke(backing, args);
