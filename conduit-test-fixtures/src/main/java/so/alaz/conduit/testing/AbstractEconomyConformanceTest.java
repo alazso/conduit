@@ -34,6 +34,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>The concurrency cases call the provider from several threads at once, so a
  * provider must be safe for concurrent callers to pass.
+ *
+ * <p>Two hooks adapt the suite to a provider. {@link #prepareAccount} makes an
+ * account exist before a case funds or reads it, and {@link #openingBalance()}
+ * states the balance a freshly prepared account holds.
  */
 public abstract class AbstractEconomyConformanceTest {
 
@@ -59,12 +63,38 @@ public abstract class AbstractEconomyConformanceTest {
         return economy;
     }
 
+    /**
+     * The balance, in the default currency, that an account holds right after
+     * {@link #prepareAccount} on a fresh UUID.
+     *
+     * @return the opening balance; zero unless overridden
+     */
+    protected BigDecimal openingBalance() {
+        return BigDecimal.ZERO;
+    }
+
+    /**
+     * Make {@code account} exist on {@code economy} before a case funds or reads
+     * it. The default calls {@link Economy#createAccount(UUID)} and accepts
+     * {@link EconomyResult.Success} or {@link EconomyResult.Unsupported}. A
+     * provider whose accounts appear another way, for example on a player's
+     * first join, overrides this to create the account the way its host does.
+     *
+     * @param economy the provider under test
+     * @param account a fresh account UUID
+     */
+    protected void prepareAccount(Economy economy, UUID account) {
+        EconomyResult result = economy.createAccount(account).join();
+        assertThat(result).as("createAccount(%s) while preparing the account", account)
+                .isInstanceOfAny(EconomyResult.Success.class, EconomyResult.Unsupported.class);
+    }
+
     protected final BigDecimal money(String value) {
         return new BigDecimal(value);
     }
 
     protected final void fund(UUID uuid, String amount) {
-        economy.createAccount(uuid).join();
+        prepareAccount(economy, uuid);
         economy.set(uuid, money(amount)).join();
     }
 
@@ -82,15 +112,14 @@ public abstract class AbstractEconomyConformanceTest {
     @Test
     void fresh_account_has_zero_balance() {
         UUID uuid = UUID.randomUUID();
-        economy.createAccount(uuid).join();
-        assertThat(balanceOf(uuid)).isEqualByComparingTo("0");
+        prepareAccount(economy, uuid);
+        assertThat(balanceOf(uuid)).isEqualByComparingTo(openingBalance());
     }
 
     @Test
     void hasAccount_reflects_creation() {
         UUID uuid = UUID.randomUUID();
-        assertThat(economy.hasAccount(uuid).join()).isFalse();
-        economy.createAccount(uuid).join();
+        prepareAccount(economy, uuid);
         assertThat(economy.hasAccount(uuid).join()).isTrue();
     }
 

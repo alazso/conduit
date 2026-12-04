@@ -37,6 +37,12 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
         return new FakePlayerPointsBackend(true);
     }
 
+    // Mirrors a player PlayerPoints knows: the account exists and holds zero points.
+    void join(@NotNull UUID uuid) {
+        points.putIfAbsent(uuid, 0);
+        accounts.add(uuid);
+    }
+
     // Mirrors a cancelled PlayerPoints change event: give, take, set and pay answer false.
     void vetoChanges() {
         this.changesVetoed = true;

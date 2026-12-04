@@ -74,6 +74,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     private static final UUID NIL = new UUID(0L, 0L);
 
     private final Map<String, Currency> currencies;
+    private final BigDecimal openingBalance;
 
     private final Map<UUID, Map<String, BigDecimal>> balances = new ConcurrentHashMap<>();
     private final Map<UUID, String> names = new ConcurrentHashMap<>();
@@ -84,6 +85,7 @@ public final class MockEconomy extends AbstractEconomyProvider
     private MockEconomy(Builder builder) {
         super(builder.name, builder.defaultCurrency, builder.capabilities);
         this.currencies = Map.copyOf(builder.currencies);
+        this.openingBalance = builder.openingBalance;
         builder.seededAccounts.forEach((uuid, amount) -> {
             Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
             acct.put(defaultCurrency().id(), amount);
@@ -408,7 +410,7 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     private Map<String, BigDecimal> defaultAccount() {
         Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
-        acct.put(defaultCurrency().id(), BigDecimal.ZERO);
+        acct.put(defaultCurrency().id(), openingBalance);
         return acct;
     }
 
@@ -470,6 +472,7 @@ public final class MockEconomy extends AbstractEconomyProvider
                 Capability.ECONOMY_FRACTIONAL_BALANCES,
                 Capability.ECONOMY_PREFLIGHT);
         private final Map<UUID, BigDecimal> seededAccounts = new LinkedHashMap<>();
+        private BigDecimal openingBalance = BigDecimal.ZERO;
 
         public @NotNull Builder name(@NotNull String name) {
             this.name = name;
@@ -496,6 +499,24 @@ public final class MockEconomy extends AbstractEconomyProvider
 
         public @NotNull Builder withAccount(@NotNull UUID uuid, @NotNull BigDecimal amount) {
             seededAccounts.put(uuid, amount);
+            return this;
+        }
+
+        /**
+         * Set the balance, in the default currency, that an account holds when
+         * the mock creates it: through {@link MockEconomy#createAccount(UUID)}
+         * or on its first mutation. Accounts added with
+         * {@link #withAccount(UUID, BigDecimal)} hold the amount given there.
+         *
+         * @param amount the opening balance; zero by default
+         * @return this builder
+         * @throws IllegalArgumentException if {@code amount} is negative
+         */
+        public @NotNull Builder openingBalance(@NotNull BigDecimal amount) {
+            if (Objects.requireNonNull(amount, "amount").signum() < 0) {
+                throw new IllegalArgumentException("opening balance must not be negative, got " + amount);
+            }
+            this.openingBalance = amount;
             return this;
         }
 
