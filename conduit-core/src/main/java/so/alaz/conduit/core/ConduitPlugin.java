@@ -45,7 +45,7 @@ public final class ConduitPlugin extends JavaPlugin {
         this.scheduler = new SchedulerAdapterImpl(this);
         this.eventPublisher = new BukkitEventPublisher(getServer(), scheduler);
         this.interceptors = new InterceptorBus(getLogger());
-        this.registry = new ProviderRegistryImpl(eventPublisher, interceptors);
+        this.registry = new ProviderRegistryImpl(eventPublisher, interceptors, getLogger());
 
         Conduit.init(registry);
 

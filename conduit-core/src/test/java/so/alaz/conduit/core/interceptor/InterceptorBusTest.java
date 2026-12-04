@@ -11,16 +11,14 @@ import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
 import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.model.TransactionType;
+import so.alaz.conduit.core.support.LogCapture;
 import so.alaz.conduit.core.support.TestPlugins;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.logging.Handler;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -79,24 +77,8 @@ class InterceptorBusTest {
 
     @Test
     void throwing_interceptor_is_a_veto_and_is_logged() {
-        Logger logger = Logger.getAnonymousLogger();
-        logger.setUseParentHandlers(false);
-        List<LogRecord> records = new ArrayList<>();
-        logger.addHandler(new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                records.add(record);
-            }
-
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        });
-        InterceptorBus logged = new InterceptorBus(logger);
+        LogCapture log = new LogCapture();
+        InterceptorBus logged = new InterceptorBus(log.logger());
         IllegalStateException failure = new IllegalStateException("policy store offline");
         List<String> order = new ArrayList<>();
         logged.register(ctx -> { throw failure; }, TestPlugins.named("PolicyGuard"), ServicePriority.High);
@@ -106,7 +88,7 @@ class InterceptorBusTest {
 
         assertThat(allowed).isFalse();
         assertThat(order).isEmpty();
-        assertThat(records).singleElement().satisfies(record -> {
+        assertThat(log.records()).singleElement().satisfies(record -> {
             assertThat(record.getLevel()).isEqualTo(Level.WARNING);
             assertThat(record.getMessage()).contains("PolicyGuard");
             assertThat(record.getThrown()).isSameAs(failure);

@@ -11,12 +11,15 @@ import so.alaz.conduit.api.event.ProviderRegisterEvent;
 import so.alaz.conduit.api.event.ProviderUnregisterEvent;
 import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
+import so.alaz.conduit.core.support.LogCapture;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.TestPlugins;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Level;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -184,5 +187,49 @@ class ProviderRegistryImplTest {
 
         assertThat(first).isSameAs(second);
         assertThat(first.pluginName()).isEqualTo("Test");
+    }
+
+    @Test
+    void throwing_deferred_consumer_is_isolated_and_register_returns() {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl isolated = new ProviderRegistryImpl(events, new InterceptorBus(), log.logger());
+        IllegalStateException failure = new IllegalStateException("consumer failed");
+        AtomicInteger healthyCalls = new AtomicInteger();
+        isolated.whenProviderAvailable(Base.class, provider -> { throw failure; });
+        isolated.whenProviderAvailable(Base.class, provider -> healthyCalls.incrementAndGet());
+        BaseProvider provider = new BaseProvider();
+
+        isolated.register(Base.class, provider, plugin, ServicePriority.Normal);
+
+        assertThat(isolated.getProvider(Base.class)).contains(provider);
+        assertThat(healthyCalls).hasValue(1);
+        assertThat(log.records()).singleElement().satisfies(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getMessage()).contains(Base.class.getName());
+            assertThat(record.getThrown()).isSameAs(failure);
+        });
+
+        isolated.register(Base.class, new BaseProvider(), plugin, ServicePriority.Low);
+
+        assertThat(healthyCalls).hasValue(1);
+    }
+
+    @Test
+    void throwing_event_publisher_does_not_fail_register() {
+        LogCapture log = new LogCapture();
+        IllegalStateException failure = new IllegalStateException("publisher failed");
+        ProviderRegistryImpl isolated = new ProviderRegistryImpl(event -> { throw failure; }, new InterceptorBus(), log.logger());
+        List<Base> seen = new ArrayList<>();
+        isolated.whenProviderAvailable(Base.class, seen::add);
+        BaseProvider provider = new BaseProvider();
+
+        isolated.register(Base.class, provider, plugin, ServicePriority.Normal);
+        isolated.unregister(Base.class, provider);
+
+        assertThat(seen).containsExactly(provider);
+        assertThat(isolated.getProvider(Base.class)).isEmpty();
+        assertThat(log.records())
+                .hasSize(3)
+                .allSatisfy(record -> assertThat(record.getThrown()).isSameAs(failure));
     }
 }

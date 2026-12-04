@@ -30,9 +30,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Thread-safe {@link ProviderRegistry} implementation.
@@ -45,12 +48,18 @@ import java.util.function.Consumer;
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
- * released, so listeners may safely call back into the registry.
+ * released, so listeners may safely call back into the registry. Each event
+ * publication and each deferred consumer runs in its own try and catch: a
+ * failure is logged and never leaves {@code register} or {@code unregister},
+ * and the remaining events and consumers still run. A deferred consumer has
+ * no owning plugin, so its failure is logged without one.
  */
 @ApiStatus.Internal
 public final class ProviderRegistryImpl implements ProviderRegistry {
 
     private record Registration(Class<?> service, Object provider, Plugin plugin, ServicePriority priority, long seq) {}
+
+    private record DeferredConsumer(Class<?> service, Consumer<Object> consumer, Object provider) {}
 
     private final Object lock = new Object();
     private final List<Registration> registrations = new ArrayList<>();
@@ -65,17 +74,32 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     private final EventPublisher events;
     private final InterceptorBus interceptors;
+    private final Logger logger;
 
     private long seq;
     private volatile @Nullable String economyProviderOverride;
 
     /**
+     * Create a registry that logs listener and consumer failures to the
+     * {@code Conduit} logger.
+     *
      * @param events       publisher for registry lifecycle events
      * @param interceptors the shared interceptor bus
      */
     public ProviderRegistryImpl(@NotNull EventPublisher events, @NotNull InterceptorBus interceptors) {
+        this(events, interceptors, Logger.getLogger("Conduit"));
+    }
+
+    /**
+     * @param events       publisher for registry lifecycle events
+     * @param interceptors the shared interceptor bus
+     * @param logger       the logger for event publication and deferred
+     *                     consumer failures
+     */
+    public ProviderRegistryImpl(@NotNull EventPublisher events, @NotNull InterceptorBus interceptors, @NotNull Logger logger) {
         this.events = events;
         this.interceptors = interceptors;
+        this.logger = Objects.requireNonNull(logger, "logger");
     }
 
     // --- Lookup ---
@@ -132,7 +156,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
 
         List<Event> toPublish = new ArrayList<>();
-        List<Runnable> deferred = new ArrayList<>();
+        List<DeferredConsumer> deferred = new ArrayList<>();
 
         synchronized (lock) {
             if (!instances.add(provider)) {
@@ -355,7 +379,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
     }
 
-    private void collectPending(Class<?> registeredService, List<Runnable> out) {
+    private void collectPending(Class<?> registeredService, List<DeferredConsumer> out) {
         for (Map.Entry<Class<?>, List<Consumer<?>>> entry : pending.entrySet()) {
             Class<?> wanted = entry.getKey();
             if (wanted.isAssignableFrom(registeredService)) {
@@ -364,7 +388,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                     for (Consumer<?> consumer : entry.getValue()) {
                         @SuppressWarnings("unchecked")
                         Consumer<Object> typed = (Consumer<Object>) consumer;
-                        out.add(() -> typed.accept(active));
+                        out.add(new DeferredConsumer(wanted, typed, active));
                     }
                     entry.setValue(new ArrayList<>());
                 }
@@ -372,12 +396,25 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
     }
 
-    private void dispatch(List<Event> toPublish, List<Runnable> deferred) {
+    private void dispatch(List<Event> toPublish, List<DeferredConsumer> deferred) {
         for (Event event : toPublish) {
-            events.publish(event);
+            try {
+                events.publish(event);
+            } catch (VirtualMachineError error) {
+                throw error;
+            } catch (Throwable failure) {
+                logger.log(Level.WARNING, "Publishing " + event.getEventName() + " failed", failure);
+            }
         }
-        for (Runnable r : deferred) {
-            r.run();
+        for (DeferredConsumer pendingConsumer : deferred) {
+            try {
+                pendingConsumer.consumer().accept(pendingConsumer.provider());
+            } catch (VirtualMachineError error) {
+                throw error;
+            } catch (Throwable failure) {
+                logger.log(Level.WARNING, "A whenProviderAvailable consumer for "
+                        + pendingConsumer.service().getName() + " threw", failure);
+            }
         }
     }
 
