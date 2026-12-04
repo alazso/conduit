@@ -133,6 +133,7 @@ class PlayerPointsContractTest {
                 new Class<?>[]{Plugin.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> name;
+                    case "isEnabled" -> true;
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];
                     case "toString" -> "Plugin[" + name + "]";

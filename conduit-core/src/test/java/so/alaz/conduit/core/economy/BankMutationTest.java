@@ -12,6 +12,7 @@ import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
+import so.alaz.conduit.api.model.AccountPermission;
 import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
@@ -27,8 +28,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -253,6 +256,53 @@ class BankMutationTest {
 
         assertThat(contexts).isEmpty();
         assertThat(backing.getBankBalance("vault").join().amount()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void bank_lifecycle_call_whose_provider_throws_fails_the_returned_future() {
+        IllegalStateException closed = new IllegalStateException("storage closed");
+        EconomyDispatcher throwing = new EconomyDispatcher(lifecycle(() -> {
+            throw closed;
+        }), interceptors, events);
+
+        assertThat(bankLifecycleCalls(throwing)).allSatisfy(future -> assertThatThrownBy(future::join)
+                .isInstanceOf(CompletionException.class)
+                .cause().isSameAs(closed));
+        assertThat(backing.getBanks().join()).containsExactly("vault");
+        assertThat(contexts).isEmpty();
+    }
+
+    @Test
+    void bank_lifecycle_call_whose_provider_returns_no_future_fails_the_returned_future() {
+        EconomyDispatcher futureless = new EconomyDispatcher(lifecycle(() -> null), interceptors, events);
+
+        assertThat(bankLifecycleCalls(futureless)).allSatisfy(future -> assertThatThrownBy(future::join)
+                .isInstanceOf(CompletionException.class)
+                .cause().isInstanceOf(IllegalStateException.class)
+                .hasMessage("The provider returned no future"));
+        assertThat(backing.getBanks().join()).containsExactly("vault");
+        assertThat(contexts).isEmpty();
+    }
+
+    private static List<CompletableFuture<?>> bankLifecycleCalls(EconomyDispatcher target) {
+        return List.of(target.createBank("reserve", ALICE), target.deleteBank("vault"),
+                target.setBankMemberPermission("vault", ALICE, AccountPermission.DEPOSIT, true));
+    }
+
+    /** A banking provider over the backing mock whose bank lifecycle calls {@code answer} serves. */
+    private BankingEconomy lifecycle(Supplier<CompletableFuture<?>> answer) {
+        Set<String> lifecycle = Set.of("createBank", "deleteBank", "setBankMemberPermission");
+        return (BankingEconomy) Proxy.newProxyInstance(BankingEconomy.class.getClassLoader(),
+                new Class<?>[]{BankingEconomy.class}, (proxy, method, args) -> {
+                    if (lifecycle.contains(method.getName())) {
+                        return answer.get();
+                    }
+                    try {
+                        return method.invoke(backing, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private BankingEconomy scripted(Supplier<CompletableFuture<EconomyResult>> answer) {

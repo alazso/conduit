@@ -48,6 +48,8 @@ import java.util.logging.Logger;
  * id ({@link Economy#getName()}, compared ignoring case). Its handle is created
  * once, when it registers, and every economy lookup returns that handle. The
  * handle is retired when the provider is unregistered or its plugin is purged.
+ * A provider, subscription, caller token or interceptor is accepted only from a
+ * plugin that is enabled.
  * Every change of the active economy backend publishes one
  * {@link ActiveProviderChangeEvent} carrying handles. From a call of
  * {@link #armOverrideWarning()} to a call of {@link #disarmOverrideWarning()},
@@ -189,6 +191,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         Objects.requireNonNull(provider, "provider");
         Objects.requireNonNull(plugin, "plugin");
         Objects.requireNonNull(priority, "priority");
+        requireEnabled(plugin);
         requireCompatibleApiVersion(provider);
         String id = Objects.requireNonNull(provider.getName(), "provider id");
         Economy handle = DispatchInvocationHandler.decorate(provider, interceptors, events, logger);
@@ -223,6 +226,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
             register(economy, plugin, priority);
             return;
         }
+        requireEnabled(plugin);
 
         Batch batch = new Batch();
         synchronized (lock) {
@@ -340,6 +344,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         Objects.requireNonNull(service, "service");
         Objects.requireNonNull(plugin, "plugin");
         Objects.requireNonNull(consumer, "consumer");
+        requireEnabled(plugin);
         Delivery first = null;
         synchronized (lock) {
             Subscription subscription = subscriptions.add(service, plugin, consumer);
@@ -365,6 +370,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     @Override
     public @NotNull CallerToken registerCaller(@NotNull Plugin plugin) {
+        requireEnabled(plugin);
         synchronized (lock) {
             return callers.computeIfAbsent(plugin, p -> CallerToken.create(p, p.getName()));
         }
@@ -372,6 +378,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     @Override
     public void registerInterceptor(@NotNull EconomyTransactionInterceptor interceptor, @NotNull Plugin plugin, @NotNull ServicePriority priority) {
+        requireEnabled(plugin);
         interceptors.register(interceptor, plugin, priority);
     }
 
@@ -441,6 +448,18 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     // --- Internals ---
+
+    /**
+     * Refuse a registration from a plugin that is not enabled. A plugin is
+     * purged once, when it is disabled, so a registration made after that would
+     * never be removed.
+     */
+    private static void requireEnabled(Plugin plugin) {
+        Objects.requireNonNull(plugin, "plugin");
+        if (!plugin.isEnabled()) {
+            throw new IllegalStateException("Plugin " + plugin.getName() + " is not enabled.");
+        }
+    }
 
     private void requireUnregistered(Object provider) {
         if (instances.contains(provider)) {

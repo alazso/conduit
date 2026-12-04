@@ -21,8 +21,9 @@ import so.alaz.conduit.api.economy.Economy;
  * whether to allow it. Instead we cancel the default open immediately, withdraw
  * the fee through the economy handle, and only on a successful debit re-open
  * the chest on the player's own region/entity thread (Folia-safe). A player who
- * leaves before the chest opens gets the fee back. With no economy provider
- * registered the chest stays closed and the player is told so.
+ * leaves before the chest opens gets the fee back, and so does every player
+ * whose chest has not opened when this plugin is disabled. With no economy
+ * provider registered the chest stays closed and the player is told so.
  * {@link EnderChestFee} holds the charge, the open and the refund.
  *
  * <p>The handle is kept current by
@@ -55,6 +56,14 @@ public final class ConduitEnderFeePlugin extends JavaPlugin implements Listener 
         Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
         getServer().getPluginManager().registerEvents(this, this);
         getSLF4JLogger().info("Ender chest access fee active: {} per open.", EnderChestFee.ACCESS_FEE);
+    }
+
+    @Override
+    public void onDisable() {
+        EnderChestFee charged = fee;
+        if (charged != null) {
+            charged.refundPending();
+        }
     }
 
     @EventHandler(ignoreCancelled = true)

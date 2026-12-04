@@ -75,11 +75,12 @@ class PlayerPointsEconomyLifecycleTest {
 
     @Test
     void lifecycle_declines_do_not_call_the_host() {
-        backend.failReads();
+        int before = backend.hostCalls();
 
         assertThat(economy.createAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(economy.deleteAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(economy.renameAccount(alice, "Renamed").join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(backend.hostCalls()).isEqualTo(before);
         assertThat(events).isEmpty();
     }
 

@@ -3,6 +3,8 @@ package so.alaz.conduit.example.shop;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import so.alaz.conduit.api.Conduit;
@@ -32,7 +34,9 @@ import java.util.Optional;
  * <ul>
  *   <li>{@code /economies}: list registered economies (so the owner knows the
  *       valid ids) and show which one this shop is currently using.</li>
- *   <li>{@code /buy}: buy one item, paying in the configured economy.</li>
+ *   <li>{@code /buy}: buy one item, paying in the configured economy. A
+ *       purchase whose item has not been delivered when this plugin is
+ *       disabled is refunded.</li>
  * </ul>
  *
  * <p>The plugin is compiled against contract 1.1, so {@link #onEnable()} first
@@ -48,6 +52,7 @@ public final class ConduitShopPlugin extends JavaPlugin {
 
     private volatile CallerToken callerToken;
     private volatile Economy activeEconomy;
+    private volatile DiamondDelivery delivery;
 
     @Override
     public void onEnable() {
@@ -62,8 +67,17 @@ public final class ConduitShopPlugin extends JavaPlugin {
         this.callerToken = Conduit.getRegistry().registerCaller(this);
         Conduit.subscribeProvider(Economy.class, this, handle -> this.activeEconomy = handle);
         getServer().getCommandMap().register("conduitshop", new EconomiesCommand(this));
-        getServer().getCommandMap().register("conduitshop", new BuyCommand(this));
+        this.delivery = new DiamondDelivery(this, callerToken, getSLF4JLogger(), () -> new ItemStack(Material.DIAMOND));
+        getServer().getCommandMap().register("conduitshop", new BuyCommand(this, delivery));
         getSLF4JLogger().info("Conduit shop ready; configured economy = '{}'.", configuredEconomyName());
+    }
+
+    @Override
+    public void onDisable() {
+        DiamondDelivery pending = delivery;
+        if (pending != null) {
+            pending.refundPending();
+        }
     }
 
     /**

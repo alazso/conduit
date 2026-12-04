@@ -125,7 +125,8 @@ public final class Conduit {
      * @param plugin   the subscribing plugin
      * @param consumer the consumer of each handle
      * @param <T>      the service type
-     * @throws IllegalStateException if the Conduit runtime is not initialised
+     * @throws IllegalStateException if the Conduit runtime is not initialised,
+     *                               or {@code plugin} is not enabled
      * @see ProviderRegistry#subscribeProvider(Class, Plugin, Consumer)
      */
     @ApiStatus.AvailableSince("1.1.0")

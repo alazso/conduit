@@ -141,6 +141,14 @@ import java.util.logging.Logger;
  * state to decide it. An account that a provider creates on a first credit or a
  * first set gets no account event.
  *
+ * <p>A lifecycle call ({@link #createAccount}, {@link #deleteAccount},
+ * {@link #renameAccount}, {@link #createBank}, {@link #deleteBank} and
+ * {@link #setBankMemberPermission}) whose provider call throws completes the
+ * returned future exceptionally with that exception, and one whose provider
+ * call returns no future completes it exceptionally with
+ * {@link IllegalStateException}. Neither is converted into a result, and
+ * neither publishes an event.
+ *
  * <p>A retired dispatcher (see {@link #retire()}) fails every read with
  * {@link ProviderNotFoundException} and answers every mutation and lifecycle
  * call with {@code Rejected(provider_retired)} without reaching the delegate.
@@ -290,7 +298,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return delegate.createAccount(uuid).thenApply(result -> {
+        return Outcomes.read(() -> delegate.createAccount(uuid)).thenApply(result -> {
             if (result.isSuccess() && successReportsCreation()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
@@ -307,7 +315,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return delegate.deleteAccount(uuid).thenApply(result -> {
+        return Outcomes.read(() -> delegate.deleteAccount(uuid)).thenApply(result -> {
             if (result.isSuccess()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.DELETED));
             }
@@ -320,7 +328,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return delegate.renameAccount(uuid, newName).thenApply(result -> {
+        return Outcomes.read(() -> delegate.renameAccount(uuid, newName)).thenApply(result -> {
             if (result.isSuccess()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.RENAMED));
             }
@@ -455,7 +463,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return banking.createBank(name, owner);
+        return Outcomes.read(() -> banking.createBank(name, owner));
     }
 
     @Override
@@ -464,7 +472,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return banking.deleteBank(name);
+        return Outcomes.read(() -> banking.deleteBank(name));
     }
 
     @Override
@@ -524,7 +532,7 @@ public final class EconomyDispatcher implements
         if (retired) {
             return CompletableFuture.completedFuture(new OperationResult.Failure(RETIRED_MESSAGE, null));
         }
-        return banking.setBankMemberPermission(bank, member, permission, granted);
+        return Outcomes.read(() -> banking.setBankMemberPermission(bank, member, permission, granted));
     }
 
     @Override

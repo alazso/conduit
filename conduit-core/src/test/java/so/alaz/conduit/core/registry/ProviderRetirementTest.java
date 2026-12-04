@@ -160,6 +160,7 @@ class ProviderRetirementTest {
         registry.register(rich, owner, ServicePriority.Low);
         Economy plain = registry.getProvider("Scripted").orElseThrow();
         BankingEconomy banks = (BankingEconomy) registry.getProvider("Rich").orElseThrow();
+        rich.createBank("vault", ALICE).join();
 
         registry.unregister(scripted);
         registry.unregister(rich);
@@ -172,9 +173,11 @@ class ProviderRetirementTest {
         assertRetired(banks.bankDeposit("vault", ALICE, TEN).join());
         assertRetired(banks.bankWithdraw("vault", ALICE, TEN).join());
         assertThat(banks.setBankMemberPermission("vault", BOB, AccountPermission.DEPOSIT, true).join())
-                .isInstanceOf(OperationResult.Failure.class);
+                .isInstanceOfSatisfying(OperationResult.Failure.class, failure -> assertThat(failure.reason())
+                        .isEqualTo("The provider behind this handle is no longer registered"));
         assertThat(scripted.calls()).isEmpty();
-        assertThat(rich.getBanks().join()).isEmpty();
+        assertThat(rich.getBanks().join()).containsExactly("vault");
+        assertThat(rich.getBankMemberPermissions("vault", BOB).join()).isEmpty();
         assertThat(events.ofType(EconomyAccountEvent.class)).isEmpty();
     }
 

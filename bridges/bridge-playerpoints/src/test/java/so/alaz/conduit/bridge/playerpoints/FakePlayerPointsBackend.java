@@ -5,6 +5,7 @@ import org.jetbrains.annotations.NotNull;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * In-memory {@link PlayerPointsBackend} for exercising the bridge translation
@@ -17,6 +18,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
     private final ConcurrentMap<UUID, Integer> points = new ConcurrentHashMap<>();
     private volatile boolean changesVetoed;
     private volatile boolean readsFail;
+    private final AtomicInteger hostCalls = new AtomicInteger();
 
     // Mirrors a player PlayerPoints knows: the account exists and holds zero points.
     void join(@NotNull UUID uuid) {
@@ -32,13 +34,20 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
         this.readsFail = true;
     }
 
+    // Counts every call of hasAccount, look, give, take, set and pay.
+    int hostCalls() {
+        return hostCalls.get();
+    }
+
     @Override
     public boolean hasAccount(@NotNull UUID uuid) {
+        hostCalls.incrementAndGet();
         return true;
     }
 
     @Override
     public int look(@NotNull UUID uuid) {
+        hostCalls.incrementAndGet();
         if (readsFail) {
             throw new PlayerPointsBackendException("simulated read failure for " + uuid, null);
         }
@@ -47,6 +56,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean give(@NotNull UUID uuid, int amount) {
+        hostCalls.incrementAndGet();
         if (changesVetoed || overflows(points.getOrDefault(uuid, 0), amount)) {
             return false;
         }
@@ -56,6 +66,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean take(@NotNull UUID uuid, int amount) {
+        hostCalls.incrementAndGet();
         if (changesVetoed) {
             return false;
         }
@@ -69,6 +80,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean set(@NotNull UUID uuid, int amount) {
+        hostCalls.incrementAndGet();
         if (changesVetoed) {
             return false;
         }
@@ -78,6 +90,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean pay(@NotNull UUID from, @NotNull UUID to, int amount) {
+        hostCalls.incrementAndGet();
         if (changesVetoed) {
             return false;
         }

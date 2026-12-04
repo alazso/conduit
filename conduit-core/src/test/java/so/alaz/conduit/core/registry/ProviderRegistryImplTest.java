@@ -209,6 +209,56 @@ class ProviderRegistryImplTest {
     }
 
     @Test
+    void a_plugin_that_is_not_enabled_cannot_register() {
+        Plugin gone = TestPlugins.disabled("Gone");
+        InterceptorBus bus = new InterceptorBus();
+        ProviderRegistryImpl guarded = new ProviderRegistryImpl(events, bus);
+        List<Economy> calls = new ArrayList<>();
+
+        assertThatThrownBy(() -> guarded.register(economy("Late"), gone, ServicePriority.Normal))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Gone");
+        assertThatThrownBy(() -> guarded.register(Base.class, new BaseProvider(), gone, ServicePriority.Normal))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> guarded.subscribeProvider(Economy.class, gone, calls::add))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> guarded.registerCaller(gone)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> guarded.registerInterceptor(context -> false, gone, ServicePriority.Normal))
+                .isInstanceOf(IllegalStateException.class);
+
+        guarded.register(economy("Active"), plugin, ServicePriority.Normal);
+
+        assertThat(guarded.getProviders(Economy.class)).extracting(Economy::getName).containsExactly("Active");
+        assertThat(guarded.getProvider(Base.class)).isEmpty();
+        assertThat(calls).isEmpty();
+        assertThat(bus.size()).isZero();
+    }
+
+    @Test
+    void a_deferred_consumer_of_a_disabled_plugin_registers_nothing_and_is_logged() {
+        LogCapture log = new LogCapture();
+        InterceptorBus bus = new InterceptorBus();
+        ProviderRegistryImpl guarded = new ProviderRegistryImpl(events, bus, log.logger());
+        Plugin gone = TestPlugins.disabled("Gone");
+        List<Economy> calls = new ArrayList<>();
+        guarded.whenProviderAvailable(Economy.class,
+                handle -> guarded.registerInterceptor(context -> false, gone, ServicePriority.Normal));
+        guarded.whenProviderAvailable(Economy.class, handle -> guarded.subscribeProvider(Economy.class, gone, calls::add));
+        guarded.whenProviderAvailable(Economy.class, handle -> guarded.register(economy("Late"), gone, ServicePriority.High));
+        guarded.whenProviderAvailable(Economy.class, handle -> guarded.registerCaller(gone));
+
+        guarded.register(economy("Active"), plugin, ServicePriority.Normal);
+        guarded.register(economy("Next"), plugin, ServicePriority.Highest);
+
+        assertThat(log.records()).hasSize(4).allSatisfy(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getThrown()).isInstanceOf(IllegalStateException.class).hasMessageContaining("Gone");
+        });
+        assertThat(bus.size()).isZero();
+        assertThat(calls).isEmpty();
+        assertThat(guarded.getProviders(Economy.class)).extracting(Economy::getName).containsExactly("Next", "Active");
+    }
+
+    @Test
     void throwing_deferred_consumer_is_isolated_and_register_returns() {
         LogCapture log = new LogCapture();
         ProviderRegistryImpl isolated = new ProviderRegistryImpl(events, new InterceptorBus(), log.logger());
@@ -250,5 +300,9 @@ class ProviderRegistryImplTest {
         assertThat(log.records())
                 .hasSize(2)
                 .allSatisfy(record -> assertThat(record.getThrown()).isSameAs(failure));
+    }
+
+    private static MockEconomy economy(String name) {
+        return MockEconomy.builder().name(name).withCurrency("coins", "$", 2).build();
     }
 }

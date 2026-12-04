@@ -59,7 +59,9 @@ import java.util.function.Consumer;
  *   <li><b>Purge.</b> When a plugin is disabled, Conduit removes its providers,
  *       its interceptors, its provider subscriptions and its caller token. A
  *       {@link #whenProviderAvailable} consumer has no owner and is not
- *       removed; it leaves the registry when it has run.</li>
+ *       removed; it leaves the registry when it has run. A plugin that is not
+ *       enabled cannot register a provider, a subscription, a caller or an
+ *       interceptor: the call throws {@link IllegalStateException}.</li>
  *   <li><b>Subscriptions.</b> {@link #subscribeProvider} keeps a consumer
  *       supplied with the current handle across provider changes;
  *       {@link #whenProviderAvailable} runs once.</li>
@@ -134,8 +136,9 @@ public interface ProviderRegistry {
      * @param provider the provider instance
      * @param plugin   the registering plugin
      * @param priority the service priority
-     * @throws IllegalStateException    if the instance, or a provider with the
-     *                                  same id ignoring case, is already registered
+     * @throws IllegalStateException    if {@code plugin} is not enabled, or the
+     *                                  instance, or a provider with the same id
+     *                                  ignoring case, is already registered
      * @throws IllegalArgumentException if the provider requires a newer contract
      *                                  version than the running Conduit
      */
@@ -166,8 +169,9 @@ public interface ProviderRegistry {
      * @param <T>      the service type
      * @throws IllegalArgumentException if {@code provider} is not an instance of
      *                                  {@code service}
-     * @throws IllegalStateException    if the instance, or an economy provider
-     *                                  with the same id ignoring case, is already
+     * @throws IllegalStateException    if {@code plugin} is not enabled, or the
+     *                                  instance, or an economy provider with the
+     *                                  same id ignoring case, is already
      *                                  registered
      * @deprecated for {@link Economy} providers; use
      *             {@link #register(Economy, Plugin, ServicePriority)}
@@ -239,6 +243,7 @@ public interface ProviderRegistry {
      * @param plugin   the subscribing plugin
      * @param consumer the consumer of each handle
      * @param <T>      the service type
+     * @throws IllegalStateException if {@code plugin} is not enabled
      */
     @ApiStatus.AvailableSince("1.1.0")
     <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin, @NotNull Consumer<T> consumer);
@@ -261,6 +266,7 @@ public interface ProviderRegistry {
      *
      * @param plugin the calling plugin
      * @return a caller token tied to the plugin's identity
+     * @throws IllegalStateException if {@code plugin} is not enabled
      */
     @NotNull CallerToken registerCaller(@NotNull Plugin plugin);
 
@@ -270,6 +276,7 @@ public interface ProviderRegistry {
      * @param interceptor the interceptor
      * @param plugin      the registering plugin
      * @param priority    the interceptor priority (highest runs first)
+     * @throws IllegalStateException if {@code plugin} is not enabled
      */
     void registerInterceptor(@NotNull EconomyTransactionInterceptor interceptor, @NotNull Plugin plugin, @NotNull ServicePriority priority);
 

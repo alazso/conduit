@@ -181,7 +181,7 @@ Code that builds a `Success` or a `Rejected` with the old constructors keeps com
 - `ActiveProviderChangeEvent` fires for `Economy` only, once per change of the active backend, with handles as payload. `getNewProvider()` is null when the last provider leaves. Other service types no longer get change events.
 - `ProviderRegisterEvent` and `ProviderUnregisterEvent` carry the raw provider instance. An economy provider is reported under the service type `Economy`.
 - Providers register with `register(Economy, Plugin, ServicePriority)` and unregister with `unregister(Economy)`. For economy providers, the typed `register(Class, T, Plugin, ServicePriority)` and `unregister(Class, T)` are deprecated.
-- When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token.
+- When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. A plugin that is not enabled cannot register any of them: `register`, `subscribeProvider`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`.
 
 ### `Indeterminate` is never a failure
 

@@ -7,6 +7,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,13 +45,19 @@ class EnderChestFeeTest {
         /** Returns null, as for a player who has already left. */
         REMOVED,
         /** Accepts the task, then retires it, as for a player who leaves before it runs. */
-        RETIRED
+        RETIRED,
+        /** Throws IllegalPluginAccessException, as for a plugin that is disabled. */
+        REFUSED,
+        /** Accepts the task and keeps it and its retired callback for the test to run. */
+        HELD
     }
 
     private final UUID id = UUID.randomUUID();
     private final List<String> messages = new CopyOnWriteArrayList<>();
     private final List<String> warnings = new CopyOnWriteArrayList<>();
     private final AtomicInteger opened = new AtomicInteger();
+    private final AtomicReference<Consumer<ScheduledTask>> heldTask = new AtomicReference<>();
+    private final AtomicReference<Runnable> heldRetired = new AtomicReference<>();
 
     private MockEconomy economy;
     private EnderChestFee fee;
@@ -87,6 +95,43 @@ class EnderChestFeeTest {
         assertThat(opened).hasValue(0);
         assertThat(balance()).isEqualByComparingTo("100.00");
         assertThat(entries(TransactionType.DEPOSIT)).hasSize(1);
+    }
+
+    @Test
+    void the_fee_is_refunded_when_the_scheduler_refuses_the_task_of_a_disabled_plugin() {
+        fee.chargeThenOpen(player(Scheduling.REFUSED), economy);
+
+        assertThat(opened).hasValue(0);
+        assertThat(balance()).isEqualByComparingTo("100.00");
+        assertThat(entries(TransactionType.DEPOSIT)).hasSize(1);
+        assertThat(messages).isEmpty();
+    }
+
+    @Test
+    void refundPending_refunds_a_fee_whose_chest_task_has_not_run_and_the_task_then_opens_nothing() {
+        fee.chargeThenOpen(player(Scheduling.HELD), economy);
+
+        fee.refundPending();
+        fee.refundPending();
+        heldTask.get().accept(stub(ScheduledTask.class));
+        heldRetired.get().run();
+
+        assertThat(opened).hasValue(0);
+        assertThat(balance()).isEqualByComparingTo("100.00");
+        assertThat(entries(TransactionType.DEPOSIT)).hasSize(1);
+    }
+
+    @Test
+    void refundPending_keeps_a_fee_whose_chest_has_opened() {
+        fee.chargeThenOpen(player(Scheduling.HELD), economy);
+        heldTask.get().accept(stub(ScheduledTask.class));
+
+        fee.refundPending();
+        heldRetired.get().run();
+
+        assertThat(opened).hasValue(1);
+        assertThat(balance()).isEqualByComparingTo("90.00");
+        assertThat(entries(TransactionType.DEPOSIT)).isEmpty();
     }
 
     @Test
@@ -133,6 +178,13 @@ class EnderChestFeeTest {
                             ((Runnable) args[2]).run();
                             yield stub(ScheduledTask.class);
                         }
+                        case REFUSED -> throw new IllegalPluginAccessException(
+                                "Plugin attempted to register task while disabled");
+                        case HELD -> {
+                            heldTask.set(task(args[1]));
+                            heldRetired.set((Runnable) args[2]);
+                            yield stub(ScheduledTask.class);
+                        }
                     };
                 });
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
@@ -158,9 +210,13 @@ class EnderChestFeeTest {
                 });
     }
 
-    @SuppressWarnings("unchecked")
     private static void accept(Object consumer, ScheduledTask task) {
-        ((Consumer<ScheduledTask>) consumer).accept(task);
+        task(consumer).accept(task);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Consumer<ScheduledTask> task(Object consumer) {
+        return (Consumer<ScheduledTask>) consumer;
     }
 
     /** An economy that serves every call from {@code delegate} and answers each deposit with a ProviderError. */

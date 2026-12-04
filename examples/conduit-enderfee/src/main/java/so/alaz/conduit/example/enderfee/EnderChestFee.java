@@ -6,6 +6,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -15,16 +16,21 @@ import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Charges the ender chest access fee and opens the chest of a player who paid.
  *
  * <p>The withdrawal completes on a thread the provider chooses, so the chest is
- * opened by a task on the player's own scheduler, which Folia requires. When
- * that task cannot run because the player left first (the scheduler returns no
- * task, or retires the task before it runs), the fee is deposited back through
- * the same economy. A refund that does not succeed is logged with its outcome.
+ * opened by a task on the player's own scheduler, which Folia requires. The fee
+ * is deposited back through the same economy when that task cannot open the
+ * chest: the player left first (the scheduler returns no task, or retires the
+ * task before it runs), or the plugin is disabled first (the scheduler refuses
+ * the task, or {@link #refundPending()} runs before the task). Each fee is
+ * either refunded or opens the chest, never both. A refund that does not
+ * succeed is logged with its outcome.
  */
 final class EnderChestFee {
 
@@ -37,6 +43,7 @@ final class EnderChestFee {
     private final Plugin plugin;
     private final CallerToken callerToken;
     private final Logger logger;
+    private final Set<PaidFee> unopened = ConcurrentHashMap.newKeySet();
 
     EnderChestFee(Plugin plugin, CallerToken callerToken, Logger logger) {
         this.plugin = plugin;
@@ -89,16 +96,44 @@ final class EnderChestFee {
         }
     }
 
+    /**
+     * Refund every fee whose chest has not opened yet. A chest task that runs
+     * afterwards does not open the chest. Called when the plugin is disabled.
+     */
+    void refundPending() {
+        for (PaidFee fee : unopened) {
+            settle(fee);
+        }
+    }
+
     private void openEnderChest(Player player, Economy economy, BigDecimal newBalance) {
-        // run returns null for a player who has already left, and calls the
-        // retired callback instead of the task for one who leaves before it runs.
-        ScheduledTask scheduled = player.getScheduler().run(plugin, task -> {
-            player.openInventory(player.getEnderChest());
-            player.sendMessage(success("Charged " + economy.format(ACCESS_FEE)
-                    + "; balance now " + economy.format(newBalance) + "."));
-        }, () -> refund(player, economy));
+        PaidFee fee = new PaidFee(player, economy);
+        unopened.add(fee);
+        // run returns null for a player who has already left, calls the retired
+        // callback instead of the task for one who leaves before it runs, and
+        // throws IllegalPluginAccessException once the plugin is disabled.
+        ScheduledTask scheduled;
+        try {
+            scheduled = player.getScheduler().run(plugin, task -> {
+                if (!unopened.remove(fee)) {
+                    return;
+                }
+                player.openInventory(player.getEnderChest());
+                player.sendMessage(success("Charged " + economy.format(ACCESS_FEE)
+                        + "; balance now " + economy.format(newBalance) + "."));
+            }, () -> settle(fee));
+        } catch (IllegalPluginAccessException disabled) {
+            scheduled = null;
+        }
         if (scheduled == null) {
-            refund(player, economy);
+            settle(fee);
+        }
+    }
+
+    /** Refund {@code fee} unless its chest opened or it was refunded already. */
+    private void settle(PaidFee fee) {
+        if (unopened.remove(fee)) {
+            refund(fee.player, fee.economy);
         }
     }
 
@@ -119,6 +154,18 @@ final class EnderChestFee {
     private void refundFailed(Player player, Economy economy, String detail) {
         logger.warn("Refund of the ender chest fee {} to {} via {} failed: {}",
                 ACCESS_FEE, player.getUniqueId(), economy.getName(), detail);
+    }
+
+    /** One fee charged for a chest that has not opened; compared by identity. */
+    private static final class PaidFee {
+
+        final Player player;
+        final Economy economy;
+
+        PaidFee(Player player, Economy economy) {
+            this.player = player;
+            this.economy = economy;
+        }
     }
 
     private static Component success(String message) {

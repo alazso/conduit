@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -38,6 +39,7 @@ import org.bukkit.plugin.ServicePriority;
 class EconomyDispatcherTest {
 
     private static final Set<String> MUTATIONS = Set.of("deposit", "withdraw", "set", "transfer", "execute");
+    private static final Set<String> LIFECYCLE = Set.of("createAccount", "deleteAccount", "renameAccount");
     private static final long TIMEOUT_SECONDS = 10;
 
     private final UUID alice = UUID.randomUUID();
@@ -319,6 +321,43 @@ class EconomyDispatcherTest {
         assertThat(returned).allSatisfy(future -> assertThat(future).isCancelled());
         assertThat(events.ofType(EconomyAccountEvent.class)).extracting(EconomyAccountEvent::getType)
                 .containsExactly(AccountEventType.CREATED, AccountEventType.RENAMED, AccountEventType.DELETED);
+    }
+
+    @Test
+    void lifecycle_call_whose_provider_throws_fails_the_returned_future_and_publishes_nothing() {
+        IllegalStateException closed = new IllegalStateException("storage closed");
+        Economy throwing = forwarding((method, args) -> {
+            if (LIFECYCLE.contains(method.getName())) {
+                throw closed;
+            }
+            return NOT_HANDLED;
+        });
+        EconomyDispatcher guarded = new EconomyDispatcher(throwing, interceptors, events);
+        UUID bob = UUID.randomUUID();
+
+        List<CompletableFuture<EconomyResult>> returned = List.of(
+                guarded.createAccount(bob), guarded.deleteAccount(bob), guarded.renameAccount(bob, "Bob"));
+
+        assertThat(returned).allSatisfy(future -> assertThatThrownBy(future::join)
+                .isInstanceOf(CompletionException.class)
+                .cause().isSameAs(closed));
+        assertThat(events.ofType(EconomyAccountEvent.class)).isEmpty();
+    }
+
+    @Test
+    void lifecycle_call_whose_provider_returns_no_future_fails_the_returned_future_and_publishes_nothing() {
+        Economy futureless = forwarding((method, args) -> LIFECYCLE.contains(method.getName()) ? null : NOT_HANDLED);
+        EconomyDispatcher guarded = new EconomyDispatcher(futureless, interceptors, events);
+        UUID bob = UUID.randomUUID();
+
+        List<CompletableFuture<EconomyResult>> returned = List.of(
+                guarded.createAccount(bob), guarded.deleteAccount(bob), guarded.renameAccount(bob, "Bob"));
+
+        assertThat(returned).allSatisfy(future -> assertThatThrownBy(future::join)
+                .isInstanceOf(CompletionException.class)
+                .cause().isInstanceOf(IllegalStateException.class)
+                .hasMessage("The provider returned no future"));
+        assertThat(events.ofType(EconomyAccountEvent.class)).isEmpty();
     }
 
     @Test
