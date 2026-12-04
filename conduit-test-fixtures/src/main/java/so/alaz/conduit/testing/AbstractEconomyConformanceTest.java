@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -270,6 +271,147 @@ public abstract class AbstractEconomyConformanceTest {
         assertRefused(() -> economy.transfer(account, account, money("10.00"), "self").join());
 
         assertThat(balanceOf(account)).isEqualByComparingTo("100.00");
+    }
+
+    // --- Outcome classes, entries and exact amounts ---
+
+    @Test
+    void no_ProviderError_after_an_effect() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        fund(a, "100.00");
+        fund(b, "5.00");
+        BigDecimal huge = money("9999999999999");
+        List<UUID> both = List.of(a, b);
+
+        assertNoEffectUnlessCommitted("withdraw above the balance", both,
+                () -> economy.withdraw(b, money("50.00")).join());
+        assertNoEffectUnlessCommitted("transfer above the balance", both,
+                () -> economy.transfer(b, a, money("50.00")).join());
+        assertNoEffectUnlessCommitted("deposit of a very large amount", both,
+                () -> economy.deposit(a, huge).join());
+        assertNoEffectUnlessCommitted("set to a very large amount", both,
+                () -> economy.set(b, huge.multiply(BigDecimal.TEN)).join());
+        assertNoEffectUnlessCommitted("transfer of a very large amount", both,
+                () -> economy.transfer(a, b, huge).join());
+        assertNoEffectUnlessCommitted("deposit", both, () -> economy.deposit(b, money("1.00")).join());
+        assertNoEffectUnlessCommitted("withdraw", both, () -> economy.withdraw(b, money("1.00")).join());
+        assertNoEffectUnlessCommitted("transfer", both, () -> economy.transfer(a, b, money("1.00")).join());
+        assertNoEffectUnlessCommitted("set", both, () -> economy.set(a, money("3.00")).join());
+    }
+
+    @Test
+    void entries_consistent_with_balances() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        fund(a, "100.00");
+        fund(b, "20.00");
+
+        assertEntriesMatchBalances(TransactionType.DEPOSIT, a, null, money("15.00"),
+                () -> economy.deposit(a, money("15.00")).join());
+        assertEntriesMatchBalances(TransactionType.WITHDRAWAL, a, null, money("40.00"),
+                () -> economy.withdraw(a, money("40.00")).join());
+        assertEntriesMatchBalances(TransactionType.TRANSFER_OUT, a, b, money("25.00"),
+                () -> economy.transfer(a, b, money("25.00")).join());
+        assertEntriesMatchBalances(TransactionType.ADMIN_SET, b, null, null,
+                () -> economy.set(b, money("8.00")).join());
+    }
+
+    @Test
+    void set_yields_ADMIN_SET_entry_when_provider_can_state_before_and_after() {
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "100.00");
+
+        EconomyResult result = economy.set(uuid, money("25.00")).join();
+
+        assertThat(result).isInstanceOf(EconomyResult.Success.class);
+        List<Transaction> entries = ((EconomyResult.Success) result).entries();
+        if (!entries.isEmpty()) {
+            assertThat(entries).singleElement().satisfies(entry -> {
+                assertThat(entry.type()).isEqualTo(TransactionType.ADMIN_SET);
+                assertThat(entry.target()).isEqualTo(uuid);
+                assertThat(entry.balanceBefore()).isEqualByComparingTo("100.00");
+                assertThat(entry.balanceAfter()).isEqualByComparingTo("25.00");
+            });
+        }
+    }
+
+    @Test
+    void exact_amount_stored_exactly() {
+        int scale = economy.defaultCurrency().decimalPlaces();
+        BigDecimal deposited = BigDecimal.valueOf(1234567, scale);
+        BigDecimal withdrawn = BigDecimal.valueOf(7654, scale);
+        BigDecimal set = BigDecimal.valueOf(9876543, scale);
+        UUID uuid = UUID.randomUUID();
+        fund(uuid, "0");
+
+        EconomyResult credit = economy.deposit(uuid, deposited).join();
+        assertThat(credit).isInstanceOfSatisfying(EconomyResult.Success.class,
+                success -> assertThat(success.newBalance()).isEqualByComparingTo(deposited));
+        assertThat(balanceOf(uuid)).isEqualByComparingTo(deposited);
+
+        economy.withdraw(uuid, withdrawn).join();
+        assertThat(balanceOf(uuid)).isEqualByComparingTo(deposited.subtract(withdrawn));
+
+        economy.set(uuid, set).join();
+        assertThat(balanceOf(uuid)).isEqualByComparingTo(set);
+    }
+
+    private void assertNoEffectUnlessCommitted(String operation, List<UUID> accounts, Supplier<EconomyResult> call) {
+        Map<UUID, BigDecimal> before = balances(accounts);
+        EconomyResult result = call.get();
+        if (result.isSuccess() || result.isIndeterminate()) {
+            return;
+        }
+        Map<UUID, BigDecimal> after = balances(accounts);
+        for (UUID account : accounts) {
+            assertThat(after.get(account)).as("%s answered %s, so the balance of %s is unchanged",
+                    operation, result.describe(), account).isEqualByComparingTo(before.get(account));
+        }
+    }
+
+    private void assertEntriesMatchBalances(TransactionType type, UUID account, UUID counterparty,
+                                            BigDecimal amount, Supplier<EconomyResult> call) {
+        List<UUID> accounts = counterparty == null ? List.of(account) : List.of(account, counterparty);
+        Map<UUID, BigDecimal> before = balances(accounts);
+        EconomyResult result = call.get();
+        Map<UUID, BigDecimal> after = balances(accounts);
+
+        assertThat(result).as(type.name()).isInstanceOf(EconomyResult.Success.class);
+        EconomyResult.Success success = (EconomyResult.Success) result;
+        assertThat(success.account()).isEqualTo(account);
+        assertThat(success.newBalance()).as("newBalance of %s", type).isEqualByComparingTo(after.get(account));
+        if (success.entries().isEmpty()) {
+            return;
+        }
+        assertThat(success.entries().get(0).type()).as("primary entry of %s", type).isEqualTo(type);
+        assertThat(success.entries().get(0).target()).as("primary entry target of %s", type).isEqualTo(account);
+        for (Transaction entry : success.entries()) {
+            assertThat(accounts).as("target of a %s entry", entry.type()).contains(entry.target());
+            assertThat(entry.currency().id()).isEqualTo(economy.defaultCurrency().id());
+            assertThat(entry.balanceBefore()).as("balanceBefore of the %s entry", entry.type())
+                    .isEqualByComparingTo(before.get(entry.target()));
+            assertThat(entry.balanceAfter()).as("balanceAfter of the %s entry", entry.type())
+                    .isEqualByComparingTo(after.get(entry.target()));
+            if (amount != null) {
+                assertThat(entry.amount()).as("amount of the %s entry", entry.type()).isEqualByComparingTo(amount);
+                assertThat(entry.balanceAfter().subtract(entry.balanceBefore()).abs())
+                        .as("balance change of the %s entry", entry.type()).isEqualByComparingTo(amount);
+            }
+        }
+        if (type == TransactionType.TRANSFER_OUT && success.entries().size() > 1) {
+            assertThat(success.entries()).extracting(Transaction::type)
+                    .containsExactly(TransactionType.TRANSFER_OUT, TransactionType.TRANSFER_IN);
+            assertThat(success.entries().get(1).target()).isEqualTo(counterparty);
+        }
+    }
+
+    private Map<UUID, BigDecimal> balances(List<UUID> accounts) {
+        Map<UUID, BigDecimal> balances = new HashMap<>();
+        for (UUID account : accounts) {
+            balances.put(account, balanceOf(account));
+        }
+        return balances;
     }
 
     // --- Account lifecycle ---
