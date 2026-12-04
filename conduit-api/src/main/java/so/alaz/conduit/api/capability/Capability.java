@@ -34,5 +34,19 @@ public enum Capability {
      * provider that does not declare this capability throws
      * {@link so.alaz.conduit.api.exception.CapabilityNotSupportedException}.
      */
-    ECONOMY_PREFLIGHT
+    ECONOMY_PREFLIGHT,
+    /**
+     * {@code transfer} commits both legs in one provider transaction or neither,
+     * so no partial state is ever observable. This does not exclude an
+     * {@link so.alaz.conduit.api.result.EconomyResult.Indeterminate} outcome:
+     * the commit of an atomic transfer can still have an unknown outcome, and
+     * then either both legs landed or neither did.
+     *
+     * <p>Without this flag a provider may compensate a transfer (debit, credit,
+     * undo on failure), and a failed compensation is
+     * {@code Indeterminate}. A consumer that requires atomicity checks
+     * {@link Capable#supports(Capability)} for this flag.
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    ECONOMY_ATOMIC_TRANSFER
 }

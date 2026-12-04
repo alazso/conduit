@@ -191,17 +191,24 @@ public interface Economy extends Capable {
      */
     @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount);
 
-    // --- Atomic Transfer ---
+    // --- Transfer ---
 
     /**
      * <p>{@code from} and {@code to} must be different accounts: a transfer from an
      * account to itself throws {@link IllegalArgumentException} or resolves to a
      * non-success result, and never changes a balance.
      *
+     * <p>Only a provider that declares
+     * {@link Capability#ECONOMY_ATOMIC_TRANSFER} promises that the source is not
+     * debited when the transfer fails. Without that flag the transfer may be
+     * compensated (debit, credit, undo on failure), and a compensation whose own
+     * outcome is unknown resolves to
+     * {@link EconomyResult.Indeterminate}.
+     *
      * @param from   the source account
      * @param to     the destination account
      * @param amount the positive magnitude to transfer
-     * @return a future resolving the result; the source is not debited on failure
+     * @return a future resolving the result
      */
     @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount);
 
@@ -214,7 +221,8 @@ public interface Economy extends Capable {
      * @param to     the destination account
      * @param amount the positive magnitude to transfer
      * @param reason a human-readable reason
-     * @return a future resolving the result; the source is not debited on failure
+     * @return a future resolving the result
+     * @see #transfer(UUID, UUID, BigDecimal)
      */
     @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason);
 

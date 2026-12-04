@@ -71,11 +71,17 @@ public interface MultiCurrencyEconomy extends Economy {
      * account to itself throws {@link IllegalArgumentException} or resolves to a
      * non-success result, and never changes a balance.
      *
+     * <p>Only a provider that declares
+     * {@link so.alaz.conduit.api.capability.Capability#ECONOMY_ATOMIC_TRANSFER}
+     * promises that the source is not debited when the transfer fails. Without
+     * that flag the transfer may be compensated, and a compensation whose own
+     * outcome is unknown resolves to {@link EconomyResult.Indeterminate}.
+     *
      * @param from     the source account
      * @param to       the destination account
      * @param amount   the positive magnitude to transfer
      * @param currency the currency to transfer
-     * @return a future resolving the result; source not debited on failure
+     * @return a future resolving the result
      */
     @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency);
 }

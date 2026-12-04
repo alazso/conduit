@@ -486,7 +486,10 @@ public final class MockEconomy implements BankingEconomy, MultiCurrencyEconomy, 
         private String name = "MockEconomy";
         private Currency defaultCurrency;
         private final Map<String, Currency> currencies = new LinkedHashMap<>();
-        private final Set<Capability> capabilities = EnumSet.allOf(Capability.class);
+        private final Set<Capability> capabilities = EnumSet.of(
+                Capability.ECONOMY_OFFLINE_PLAYERS,
+                Capability.ECONOMY_FRACTIONAL_BALANCES,
+                Capability.ECONOMY_PREFLIGHT);
         private final Map<UUID, BigDecimal> seededAccounts = new LinkedHashMap<>();
 
         public @NotNull Builder name(@NotNull String name) {
