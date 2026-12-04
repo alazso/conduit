@@ -95,6 +95,24 @@ public final class DispatchInvocationHandler implements InvocationHandler {
     }
 
     /**
+     * Retire a handle: every later read on it fails with
+     * {@link so.alaz.conduit.api.exception.ProviderNotFoundException}, and every
+     * later mutation and lifecycle call answers {@code Rejected(provider_retired)}
+     * without reaching the delegate. Retiring twice has no further effect.
+     *
+     * @param handle a handle built by {@link #decorate}
+     * @throws IllegalArgumentException if {@code handle} is not a dispatch handle
+     */
+    public static void retire(@NotNull Economy handle) {
+        if (Proxy.isProxyClass(handle.getClass())
+                && Proxy.getInvocationHandler(handle) instanceof DispatchInvocationHandler handler) {
+            handler.dispatcher.retire();
+            return;
+        }
+        throw new IllegalArgumentException("Not a dispatch handle: " + handle.getClass().getName());
+    }
+
+    /**
      * @param economy any economy reference
      * @return the raw delegate if {@code economy} is a dispatch handle, else {@code economy} unchanged
      */

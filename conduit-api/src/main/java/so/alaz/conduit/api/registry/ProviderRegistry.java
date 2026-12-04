@@ -44,6 +44,18 @@ import java.util.function.Consumer;
  *       its lifetime; the registry never re-routes it.
  *       {@link #getProvider(String)} resolves the handle as soon as
  *       {@code register} returns, on any thread.</li>
+ *   <li><b>Retirement.</b> After {@link #unregister(Economy)} returns, and after
+ *       the registrant plugin is disabled, the provider's handle is retired: a
+ *       mutation or account lifecycle call on it completes with
+ *       {@code Rejected(provider_retired)} without calling the provider, and a
+ *       read completes exceptionally with
+ *       {@link so.alaz.conduit.api.exception.ProviderNotFoundException}. A call
+ *       already handed to the provider completes with the provider's own
+ *       outcome. A retired handle never switches to another backend.</li>
+ *   <li><b>Purge.</b> When a plugin is disabled, Conduit removes its providers,
+ *       its interceptors and its caller token. A
+ *       {@link #whenProviderAvailable} consumer has no owner and is not
+ *       removed; it leaves the registry when it has run.</li>
  * </ol>
  *
  * <h3>Other service types</h3>
@@ -124,8 +136,8 @@ public interface ProviderRegistry {
     void register(@NotNull Economy provider, @NotNull Plugin plugin, @NotNull ServicePriority priority);
 
     /**
-     * Unregister an economy provider. Does nothing if the instance is not
-     * registered.
+     * Unregister an economy provider and retire its handle. Does nothing if the
+     * instance is not registered.
      *
      * @param provider the provider instance
      */

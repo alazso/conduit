@@ -42,6 +42,21 @@ class InterceptorBusTest {
     }
 
     @Test
+    void unregisterAll_removes_every_interceptor_of_the_plugin() {
+        Plugin other = TestPlugins.named("Other");
+        List<String> consulted = new ArrayList<>();
+        bus.register(ctx -> { consulted.add("first"); return true; }, plugin, ServicePriority.High);
+        bus.register(ctx -> { consulted.add("second"); return false; }, plugin, ServicePriority.Low);
+        bus.register(ctx -> { consulted.add("other"); return true; }, other, ServicePriority.Normal);
+
+        bus.unregisterAll(plugin);
+
+        assertThat(bus.size()).isEqualTo(1);
+        assertThat(bus.preAuthorize(context())).isTrue();
+        assertThat(consulted).containsExactly("other");
+    }
+
+    @Test
     void empty_bus_authorises() {
         assertThat(bus.preAuthorize(context())).isTrue();
     }

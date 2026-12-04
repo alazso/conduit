@@ -5,7 +5,9 @@ import org.jetbrains.annotations.NotNull;
 
 /**
  * Thrown by {@code ProviderRegistry.requireProvider()} when no provider is
- * registered for the requested service type.
+ * registered for the requested service type. A read on a retired economy
+ * handle completes exceptionally with it, for the service type
+ * {@code Economy}.
  */
 @ApiStatus.AvailableSince("1.0.0")
 public class ProviderNotFoundException extends RuntimeException {

@@ -43,8 +43,9 @@ import java.util.logging.Logger;
  *
  * <p>An {@link Economy} provider is one registration per backend, keyed by its
  * id ({@link Economy#getName()}, compared ignoring case). Its handle is created
- * once, when it registers, and every economy lookup returns that handle. Any
- * other provider keeps the hierarchy rules of the registered type.
+ * once, when it registers, and every economy lookup returns that handle. The
+ * handle is retired when the provider is unregistered or its plugin is purged.
+ * Any other provider keeps the hierarchy rules of the registered type.
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
@@ -256,20 +257,72 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         List<DeferredConsumer> deferred = new ArrayList<>();
 
         synchronized (lock) {
-            Map<Class<?>, Object> before = snapshotActives();
-            boolean removed = registrations.removeIf(r -> r.service().equals(service) && r.provider() == provider);
-            if (!removed) {
+            Registration found = null;
+            for (Registration r : registrations) {
+                if (r.service().equals(service) && r.provider() == provider) {
+                    found = r;
+                    break;
+                }
+            }
+            if (found == null) {
                 return;
             }
-            instances.remove(provider);
+            Map<Class<?>, Object> before = snapshotActives();
+            removeRegistration(found, toPublish);
             Map<Class<?>, Object> after = snapshotActives();
 
-            toPublish.add(unregisterEvent(service, provider));
             collectActiveChanges(before, after, toPublish);
             collectPending(deferred);
         }
 
         dispatch(toPublish, deferred);
+    }
+
+    /**
+     * Remove everything {@code plugin} registered: its providers, whose economy
+     * handles are retired as by {@link #unregister(Economy)}, its interceptors
+     * and its caller token. A {@code whenProviderAvailable} consumer has no
+     * owner and is kept.
+     *
+     * @param plugin the disabled plugin, compared by identity
+     */
+    public void purge(@NotNull Plugin plugin) {
+        Objects.requireNonNull(plugin, "plugin");
+        List<Event> toPublish = new ArrayList<>();
+        List<DeferredConsumer> deferred = new ArrayList<>();
+
+        synchronized (lock) {
+            callers.remove(plugin);
+            List<Registration> owned = new ArrayList<>();
+            for (Registration r : registrations) {
+                if (r.plugin() == plugin) {
+                    owned.add(r);
+                }
+            }
+            if (!owned.isEmpty()) {
+                Map<Class<?>, Object> before = snapshotActives();
+                for (Registration r : owned) {
+                    removeRegistration(r, toPublish);
+                }
+                Map<Class<?>, Object> after = snapshotActives();
+
+                collectActiveChanges(before, after, toPublish);
+                collectPending(deferred);
+            }
+        }
+
+        interceptors.unregisterAll(plugin);
+        dispatch(toPublish, deferred);
+    }
+
+    /** Always invoked under {@code lock}. */
+    private void removeRegistration(Registration registration, List<Event> toPublish) {
+        registrations.remove(registration);
+        instances.remove(registration.provider());
+        if (registration.economy()) {
+            DispatchInvocationHandler.retire(Objects.requireNonNull(registration.handle()));
+        }
+        toPublish.add(unregisterEvent(registration.service(), registration.provider()));
     }
 
     private static <T> ProviderUnregisterEvent<T> unregisterEvent(Class<T> service, Object provider) {

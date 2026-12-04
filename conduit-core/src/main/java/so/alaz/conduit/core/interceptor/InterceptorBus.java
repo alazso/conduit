@@ -73,6 +73,15 @@ public final class InterceptorBus {
     }
 
     /**
+     * Remove every interceptor registered by {@code plugin}.
+     *
+     * @param plugin the registering plugin, compared by identity
+     */
+    public void unregisterAll(@NotNull Plugin plugin) {
+        entries.removeIf(e -> e.plugin() == plugin);
+    }
+
+    /**
      * Run the synchronous pre-authorisation pass. An interceptor that returns
      * {@code false} or throws vetoes the operation.
      *

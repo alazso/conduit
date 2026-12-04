@@ -2,6 +2,10 @@ package so.alaz.conduit.core;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -52,6 +56,7 @@ public final class ConduitPlugin extends JavaPlugin {
         this.registry = new ProviderRegistryImpl(eventPublisher, interceptors, getLogger());
 
         Conduit.init(registry);
+        getServer().getPluginManager().registerEvents(new PluginDisableListener(registry), this);
 
         applyProviderOverride();
         registerCommand();
@@ -153,5 +158,22 @@ public final class ConduitPlugin extends JavaPlugin {
      */
     public @NotNull SchedulerAdapter scheduler() {
         return scheduler;
+    }
+
+    /**
+     * Purges the registrations of every plugin that is disabled.
+     */
+    private static final class PluginDisableListener implements Listener {
+
+        private final ProviderRegistryImpl registry;
+
+        PluginDisableListener(ProviderRegistryImpl registry) {
+            this.registry = registry;
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPluginDisable(PluginDisableEvent event) {
+            registry.purge(event.getPlugin());
+        }
     }
 }

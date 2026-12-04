@@ -99,6 +99,11 @@ import java.util.logging.Logger;
  * copy taking the {@link TransactionContext} metadata only when the entry has
  * none and no reason.
  *
+ * <p>A retired dispatcher (see {@link #retire()}) fails every read with
+ * {@link ProviderNotFoundException} and answers every mutation and lifecycle
+ * call with {@code Rejected(provider_retired)} without reaching the delegate.
+ * Reads run no interceptor and publish nothing.
+ *
  * <p>The dispatcher implements <em>every</em> Conduit economy interface
  * ({@link MultiCurrencyEconomy}, {@link TransactionalEconomy},
  * {@link BankingEconomy}, {@link LeaderboardEconomy}). Extension reads delegate
@@ -111,6 +116,8 @@ import java.util.logging.Logger;
 @ApiStatus.Internal
 public final class EconomyDispatcher implements
         MultiCurrencyEconomy, TransactionalEconomy, BankingEconomy, LeaderboardEconomy {
+
+    private static final String RETIRED_MESSAGE = "The provider behind this handle is no longer registered";
 
     private final Economy delegate;
     private final InterceptorBus interceptors;
@@ -152,8 +159,11 @@ public final class EconomyDispatcher implements
     }
 
     /**
-     * Retire this dispatcher. Every later mutation answers
-     * {@code Rejected(provider_retired)} without reaching the delegate; a call
+     * Retire this dispatcher. From then on every read completes exceptionally
+     * with {@link ProviderNotFoundException}, and every mutation, account
+     * lifecycle call and bank lifecycle call answers
+     * {@code Rejected(provider_retired)} ({@link OperationResult.Failure} for
+     * {@link #setBankMemberPermission}), without reaching the delegate. A call
      * already past the check completes with the provider's outcome.
      */
     void retire() {
@@ -184,50 +194,59 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid) {
-        return Outcomes.read(() -> delegate.hasAccount(uuid));
+        return read(() -> delegate.hasAccount(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithOwnerOf(@NotNull UUID uuid) {
-        return Outcomes.read(() -> delegate.accountsWithOwnerOf(uuid));
+        return read(() -> delegate.accountsWithOwnerOf(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithMembershipTo(@NotNull UUID uuid) {
-        return Outcomes.read(() -> delegate.accountsWithMembershipTo(uuid));
+        return read(() -> delegate.accountsWithMembershipTo(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> accountsWithAccessTo(@NotNull UUID uuid) {
-        return Outcomes.read(() -> delegate.accountsWithAccessTo(uuid));
+        return read(() -> delegate.accountsWithAccessTo(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid) {
-        return Outcomes.read(() -> delegate.getBalance(uuid));
+        return read(() -> delegate.getBalance(uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Map<UUID, Balance>> getBalances(@NotNull Collection<UUID> uuids) {
-        return Outcomes.read(() -> delegate.getBalances(uuids));
+        return read(() -> delegate.getBalances(uuids));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> canDeposit(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+        if (retired) {
+            return notFound();
+        }
         requireCapability(Capability.ECONOMY_PREFLIGHT);
-        return Outcomes.read(() -> delegate.canDeposit(uuid, amount));
+        return read(() -> delegate.canDeposit(uuid, amount));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> canWithdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+        if (retired) {
+            return notFound();
+        }
         requireCapability(Capability.ECONOMY_PREFLIGHT);
-        return Outcomes.read(() -> delegate.canWithdraw(uuid, amount));
+        return read(() -> delegate.canWithdraw(uuid, amount));
     }
 
     // --- Account lifecycle (account events) ---
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
+        if (retired) {
+            return retiredResult();
+        }
         return delegate.hasAccount(uuid).thenCompose(existed -> delegate.createAccount(uuid).thenApply(result -> {
             if (result.isSuccess() && !existed) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
@@ -238,6 +257,9 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
+        if (retired) {
+            return retiredResult();
+        }
         return delegate.deleteAccount(uuid).thenApply(result -> {
             if (result.isSuccess()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.DELETED));
@@ -248,6 +270,9 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
+        if (retired) {
+            return retiredResult();
+        }
         return delegate.renameAccount(uuid, newName).thenApply(result -> {
             if (result.isSuccess()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.RENAMED));
@@ -310,13 +335,13 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<Boolean> accountSupportsCurrency(@NotNull UUID uuid, @NotNull Currency currency) {
         MultiCurrencyEconomy multi = multi();
-        return Outcomes.read(() -> multi.accountSupportsCurrency(uuid, currency));
+        return read(() -> multi.accountSupportsCurrency(uuid, currency));
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBalance(@NotNull UUID uuid, @NotNull Currency currency) {
         MultiCurrencyEconomy multi = multi();
-        return Outcomes.read(() -> multi.getBalance(uuid, currency));
+        return read(() -> multi.getBalance(uuid, currency));
     }
 
     @Override
@@ -339,13 +364,13 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, int limit) {
         TransactionalEconomy tx = transactional();
-        return Outcomes.read(() -> tx.getTransactionHistory(uuid, limit));
+        return read(() -> tx.getTransactionHistory(uuid, limit));
     }
 
     @Override
     public @NotNull CompletableFuture<List<Transaction>> getTransactionHistory(@NotNull UUID uuid, @NotNull TransactionFilter filter) {
         TransactionalEconomy tx = transactional();
-        return Outcomes.read(() -> tx.getTransactionHistory(uuid, filter));
+        return read(() -> tx.getTransactionHistory(uuid, filter));
     }
 
     @Override
@@ -367,24 +392,32 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createBank(@NotNull String name, @NotNull UUID owner) {
-        return banking().createBank(name, owner);
+        BankingEconomy banking = banking();
+        if (retired) {
+            return retiredResult();
+        }
+        return banking.createBank(name, owner);
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteBank(@NotNull String name) {
-        return banking().deleteBank(name);
+        BankingEconomy banking = banking();
+        if (retired) {
+            return retiredResult();
+        }
+        return banking.deleteBank(name);
     }
 
     @Override
     public @NotNull CompletableFuture<List<String>> getBanks() {
         BankingEconomy banking = banking();
-        return Outcomes.read(banking::getBanks);
+        return read(banking::getBanks);
     }
 
     @Override
     public @NotNull CompletableFuture<Balance> getBankBalance(@NotNull String name) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.getBankBalance(name));
+        return read(() -> banking.getBankBalance(name));
     }
 
     @Override
@@ -404,37 +437,41 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<Boolean> isBankOwner(@NotNull String name, @NotNull UUID uuid) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.isBankOwner(name, uuid));
+        return read(() -> banking.isBankOwner(name, uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> isBankMember(@NotNull String name, @NotNull UUID uuid) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.isBankMember(name, uuid));
+        return read(() -> banking.isBankMember(name, uuid));
     }
 
     @Override
     public @NotNull CompletableFuture<Set<UUID>> getBankMembers(@NotNull String name) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.getBankMembers(name));
+        return read(() -> banking.getBankMembers(name));
     }
 
     @Override
     public @NotNull CompletableFuture<Boolean> playerHasBankPermission(@NotNull String bank, @NotNull UUID uuid, @NotNull AccountPermission permission) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.playerHasBankPermission(bank, uuid, permission));
+        return read(() -> banking.playerHasBankPermission(bank, uuid, permission));
     }
 
     @Override
     public @NotNull CompletableFuture<OperationResult> setBankMemberPermission(
             @NotNull String bank, @NotNull UUID member, @NotNull AccountPermission permission, boolean granted) {
-        return banking().setBankMemberPermission(bank, member, permission, granted);
+        BankingEconomy banking = banking();
+        if (retired) {
+            return CompletableFuture.completedFuture(new OperationResult.Failure(RETIRED_MESSAGE, null));
+        }
+        return banking.setBankMemberPermission(bank, member, permission, granted);
     }
 
     @Override
     public @NotNull CompletableFuture<Set<AccountPermission>> getBankMemberPermissions(@NotNull String bank, @NotNull UUID uuid) {
         BankingEconomy banking = banking();
-        return Outcomes.read(() -> banking.getBankMemberPermissions(bank, uuid));
+        return read(() -> banking.getBankMemberPermissions(bank, uuid));
     }
 
     // --- Leaderboard ---
@@ -442,7 +479,7 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<List<RankedBalance>> getTopBalances(int offset, int limit) {
         LeaderboardEconomy leaderboard = leaderboard();
-        return Outcomes.read(() -> leaderboard.getTopBalances(offset, limit));
+        return read(() -> leaderboard.getTopBalances(offset, limit));
     }
 
     /**
@@ -457,14 +494,14 @@ public final class EconomyDispatcher implements
         LeaderboardEconomy leaderboard = leaderboard();
         Objects.requireNonNull(currency, "currency");
         if (retired) {
-            return CompletableFuture.failedFuture(new ProviderNotFoundException(Economy.class));
+            return notFound();
         }
         Currency resolved = resolve(currency);
         if (resolved == null) {
             return CompletableFuture.failedFuture(new UnsupportedOperationException(
                     "Provider '" + delegate.getName() + "' does not support currency '" + currency.id() + "'"));
         }
-        return Outcomes.read(() -> leaderboard.getTopBalances(resolved, offset, limit));
+        return read(() -> leaderboard.getTopBalances(resolved, offset, limit));
     }
 
     // --- Shared dispatch ---
@@ -577,9 +614,20 @@ public final class EconomyDispatcher implements
                 .thenApply(result -> publishEntries(result, caller, null, metadata));
     }
 
+    private <T> CompletableFuture<T> read(Supplier<CompletableFuture<T>> call) {
+        if (retired) {
+            return notFound();
+        }
+        return Outcomes.read(call);
+    }
+
+    private static <T> CompletableFuture<T> notFound() {
+        return CompletableFuture.failedFuture(new ProviderNotFoundException(Economy.class));
+    }
+
     private static CompletableFuture<EconomyResult> retiredResult() {
         return CompletableFuture.completedFuture(new EconomyResult.Rejected(
-                EconomyResult.Rejected.PROVIDER_RETIRED, "The provider behind this handle is no longer registered"));
+                EconomyResult.Rejected.PROVIDER_RETIRED, RETIRED_MESSAGE));
     }
 
     private static CompletableFuture<EconomyResult> vetoed() {
