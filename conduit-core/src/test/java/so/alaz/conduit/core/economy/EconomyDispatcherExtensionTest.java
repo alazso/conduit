@@ -5,12 +5,15 @@ import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.capability.Capability;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.economy.LeaderboardEconomy;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.event.EconomyAccountEvent;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
+import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.model.AccountEventType;
 import so.alaz.conduit.api.model.Currency;
+import so.alaz.conduit.api.model.RankedBalance;
 import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
@@ -19,11 +22,14 @@ import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.testing.MockEconomy;
 
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -140,6 +146,37 @@ class EconomyDispatcherExtensionTest {
     void preflight_allowed_when_capability_present() {
         // MockEconomy declares all capabilities by default.
         assertThat(dispatcher.canWithdraw(alice, new BigDecimal("1.00")).join()).isTrue();
+    }
+
+    @Test
+    void leaderboard_currency_overload_forwards_the_provider_currency_and_fails_when_retired() {
+        Currency coins = SimpleCurrency.ofDefault("coins", "$", 2);
+        RankedBalance top = new RankedBalance(1, alice, coins, new BigDecimal("100.00"));
+        List<Currency> ranked = new CopyOnWriteArrayList<>();
+        LeaderboardEconomy provider = (LeaderboardEconomy) Proxy.newProxyInstance(
+                LeaderboardEconomy.class.getClassLoader(), new Class<?>[]{LeaderboardEconomy.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName" -> "Ranks";
+                    case "defaultCurrency" -> coins;
+                    case "getTopBalances" -> {
+                        if (args.length == 3) {
+                            ranked.add((Currency) args[0]);
+                        }
+                        yield CompletableFuture.completedFuture(List.of(top));
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        EconomyDispatcher d = new EconomyDispatcher(provider, new InterceptorBus(), events);
+
+        List<RankedBalance> served = d.getTopBalances(new SimpleCurrency("coins", "Coin", "Coins", "c", 2, true), 0, 5).join();
+        CompletableFuture<List<RankedBalance>> unknown = d.getTopBalances(GEMS, 0, 5);
+        d.retire();
+        CompletableFuture<List<RankedBalance>> retired = d.getTopBalances(coins, 0, 5);
+
+        assertThat(served).containsExactly(top);
+        assertThat(ranked).singleElement().isSameAs(coins);
+        assertThatThrownBy(unknown::join).hasCauseInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(retired::join).hasCauseInstanceOf(ProviderNotFoundException.class);
     }
 
     @Test

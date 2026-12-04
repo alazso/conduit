@@ -18,6 +18,7 @@ import so.alaz.conduit.api.event.EconomyAccountEvent;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
 import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
+import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.model.AccountEventType;
 import so.alaz.conduit.api.model.AccountPermission;
 import so.alaz.conduit.api.model.Balance;
@@ -442,6 +443,28 @@ public final class EconomyDispatcher implements
     public @NotNull CompletableFuture<List<RankedBalance>> getTopBalances(int offset, int limit) {
         LeaderboardEconomy leaderboard = leaderboard();
         return Outcomes.read(() -> leaderboard.getTopBalances(offset, limit));
+    }
+
+    /**
+     * A retired handle completes exceptionally with
+     * {@link ProviderNotFoundException}. Otherwise {@code currency} is resolved
+     * by {@link Currency#id()} against the provider and the provider's own
+     * {@link Currency} is forwarded; an unknown id completes exceptionally with
+     * {@link UnsupportedOperationException} without calling the provider.
+     */
+    @Override
+    public @NotNull CompletableFuture<List<RankedBalance>> getTopBalances(@NotNull Currency currency, int offset, int limit) {
+        LeaderboardEconomy leaderboard = leaderboard();
+        Objects.requireNonNull(currency, "currency");
+        if (retired) {
+            return CompletableFuture.failedFuture(new ProviderNotFoundException(Economy.class));
+        }
+        Currency resolved = resolve(currency);
+        if (resolved == null) {
+            return CompletableFuture.failedFuture(new UnsupportedOperationException(
+                    "Provider '" + delegate.getName() + "' does not support currency '" + currency.id() + "'"));
+        }
+        return Outcomes.read(() -> leaderboard.getTopBalances(resolved, offset, limit));
     }
 
     // --- Shared dispatch ---

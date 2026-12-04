@@ -5,11 +5,13 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.economy.TransactionBuilder;
 import so.alaz.conduit.api.registry.ProviderInfo;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.ConduitPlugin;
@@ -31,12 +33,24 @@ import java.util.stream.Collectors;
 public final class ConduitCommand extends Command {
 
     private static final String PERMISSION = "conduit.admin";
+    private static final String MUTATION_REASON = "conduit command";
 
     private final ConduitPlugin plugin;
+    private final SchedulerAdapter scheduler;
 
     public ConduitCommand(@NotNull ConduitPlugin plugin) {
+        this(plugin, plugin.scheduler());
+    }
+
+    /**
+     * @param plugin    the owning plugin; read only for {@code info}, provider
+     *                  details and player name lookups
+     * @param scheduler the scheduler that delivers replies
+     */
+    ConduitCommand(ConduitPlugin plugin, @NotNull SchedulerAdapter scheduler) {
         super("conduit");
         this.plugin = plugin;
+        this.scheduler = scheduler;
         setDescription("Conduit administration and economy inspection.");
         setUsage("/conduit <info|economy>");
         setPermission(PERMISSION);
@@ -115,10 +129,11 @@ public final class ConduitCommand extends Command {
         if (!validateAmount(sender, amount.get(), e, kind == MutationKind.SET)) {
             return;
         }
+        TransactionBuilder builder = mutation(sender, e);
         var future = switch (kind) {
-            case GIVE -> e.deposit(uuid, amount.get(), "Admin give by " + sender.getName());
-            case TAKE -> e.withdraw(uuid, amount.get(), "Admin take by " + sender.getName());
-            case SET -> e.set(uuid, amount.get());
+            case GIVE -> builder.deposit(uuid, amount.get()).execute();
+            case TAKE -> builder.withdraw(uuid, amount.get()).execute();
+            case SET -> builder.set(uuid, amount.get()).execute();
         };
         reportMutation(sender, e, future, verb + " " + args[1]);
     }
@@ -152,8 +167,16 @@ public final class ConduitCommand extends Command {
             return;
         }
         reportMutation(sender, e,
-                e.transfer(from.get(), to.get(), amount.get(), "Admin pay by " + sender.getName()),
+                mutation(sender, e).transfer(from.get(), to.get(), amount.get()).execute(),
                 "pay " + args[1] + " -> " + args[2]);
+    }
+
+    private static TransactionBuilder mutation(CommandSender sender, Economy economy) {
+        TransactionBuilder builder = economy.transaction().reason(MUTATION_REASON);
+        if (sender instanceof Player player) {
+            builder.actor(player.getUniqueId());
+        }
+        return builder;
     }
 
     private Optional<BigDecimal> parseAmount(CommandSender sender, String token) {
@@ -190,7 +213,6 @@ public final class ConduitCommand extends Command {
     private void reportMutation(CommandSender sender, Economy economy,
                                 java.util.concurrent.CompletableFuture<EconomyResult> future,
                                 String label) {
-        SchedulerAdapter scheduler = plugin.scheduler();
         future.whenComplete((result, throwable) -> scheduler.runGlobal(() -> {
             if (throwable != null) {
                 send(sender, "Operation failed: " + throwable.getMessage(), NamedTextColor.RED);
@@ -251,7 +273,6 @@ public final class ConduitCommand extends Command {
             return;
         }
         Economy e = economy.get();
-        SchedulerAdapter scheduler = plugin.scheduler();
         e.getBalance(target.get()).whenComplete((balance, throwable) -> scheduler.runGlobal(() -> {
             if (throwable != null) {
                 send(sender, "Failed to read balance: " + throwable.getMessage(), NamedTextColor.RED);

@@ -11,6 +11,7 @@ import so.alaz.conduit.api.economy.LeaderboardEconomy;
 import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.model.SimpleCurrency;
+import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.economy.DispatchInvocationHandler;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
@@ -92,19 +93,32 @@ class ProviderRegistryEconomyTest {
     }
 
     @Test
-    void builder_currency_refinement_fails_fast_on_single_currency_provider() {
+    void builder_currency_refinement_on_single_currency_provider_answers_Unsupported_currency() {
         registry.register(Economy.class, new VersionedEconomy("BaseOnly", "1.0"), plugin, ServicePriority.Normal);
         Economy handle = registry.requireProvider(Economy.class);
 
-        // The builder is bound to the decorated handle; because the handle is
-        // honestly not a MultiCurrencyEconomy, the guard fires the friendly
-        // IllegalStateException rather than a confusing UnsupportedOperationException.
-        assertThatThrownBy(() -> handle.transaction()
+        EconomyResult result = handle.transaction()
                 .deposit(UUID.randomUUID(), new java.math.BigDecimal("1.00"))
                 .currency(SimpleCurrency.ofDefault("eur", "€", 2))
-                .execute())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("MultiCurrencyEconomy");
+                .execute()
+                .join();
+
+        assertThat(result).isEqualTo(new EconomyResult.Unsupported("currency"));
+    }
+
+    @Test
+    void builder_currency_and_key_on_a_single_currency_provider_answers_Unsupported_without_exception() {
+        registry.register(Economy.class, new VersionedEconomy("BaseOnly", "1.0"), plugin, ServicePriority.Normal);
+        Economy handle = registry.requireProvider(Economy.class);
+
+        EconomyResult result = handle.transaction()
+                .deposit(UUID.randomUUID(), new java.math.BigDecimal("1.00"))
+                .currency(SimpleCurrency.ofDefault("eur", "€", 2))
+                .idempotencyKey(UUID.randomUUID())
+                .execute()
+                .join();
+
+        assertThat(result).isEqualTo(new EconomyResult.Unsupported("idempotency"));
     }
 
     @Test

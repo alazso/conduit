@@ -57,7 +57,7 @@ class ConduitCommandPayTest {
     @Test
     void pay_to_the_same_account_is_reported_and_moves_nothing() {
         // Both arguments are UUIDs and the refusal precedes dispatch, so the command never reads its plugin.
-        ConduitCommand command = new ConduitCommand(null);
+        ConduitCommand command = new ConduitCommand(null, InlineScheduler.INSTANCE);
 
         boolean handled = command.execute(sender(), "conduit",
                 new String[]{"economy", "pay", alice.toString(), alice.toString(), "10"});

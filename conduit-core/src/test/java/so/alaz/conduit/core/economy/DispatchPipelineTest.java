@@ -96,6 +96,7 @@ class DispatchPipelineTest {
                 new Route("currency", economy -> ((MultiCurrencyEconomy) economy).deposit(ALICE, TEN, economy.defaultCurrency())),
                 new Route("static facade", economy -> Conduit.deposit(ALICE, TEN, "route")),
                 new Route("keyed", economy -> ((TransactionalEconomy) economy).depositIdempotent(ALICE, TEN, UUID.randomUUID())),
+                new Route("builder", economy -> economy.transaction().deposit(ALICE, TEN).reason("route").execute()),
                 new Route("direct execute", economy -> economy.execute(request(MutationRequest.Kind.DEPOSIT, null, economy))));
     }
 
@@ -106,6 +107,7 @@ class DispatchPipelineTest {
                 new Route("currency", economy -> ((MultiCurrencyEconomy) economy).transfer(ALICE, BOB, TEN, economy.defaultCurrency())),
                 new Route("static facade", economy -> Conduit.transfer(ALICE, BOB, TEN, "route")),
                 new Route("keyed", economy -> ((TransactionalEconomy) economy).transferIdempotent(ALICE, BOB, TEN, UUID.randomUUID())),
+                new Route("builder", economy -> economy.transaction().transfer(ALICE, BOB, TEN).reason("route").execute()),
                 new Route("direct execute", economy -> economy.execute(request(MutationRequest.Kind.TRANSFER, BOB, economy))));
     }
 
