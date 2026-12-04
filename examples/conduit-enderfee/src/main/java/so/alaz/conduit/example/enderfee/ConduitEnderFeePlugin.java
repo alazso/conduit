@@ -19,6 +19,7 @@ import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -28,11 +29,12 @@ import java.util.UUID;
  * <p>It demonstrates the correct async gating pattern. Economy operations are
  * asynchronous, so we cannot block the synchronous interact event to decide
  * whether to allow it. Instead we cancel the default open immediately, withdraw
- * the fee through the decorated {@link Conduit#getEconomy()} facade, and only on
+ * the fee through the handle {@link Conduit#findEconomy()} returns, and only on
  * a successful debit re-open the chest on the player's own region/entity thread
- * (Folia-safe).
+ * (Folia-safe). With no economy provider registered the chest stays closed and
+ * the player is told so.
  *
- * <p>This plugin only <em>consumes</em> the economy — it relies on a registered
+ * <p>This plugin only <em>consumes</em> the economy: it relies on a registered
  * provider being present (e.g. the {@code conduit-economy} example or any bridge).
  */
 public final class ConduitEnderFeePlugin extends JavaPlugin implements Listener {
@@ -67,7 +69,12 @@ public final class ConduitEnderFeePlugin extends JavaPlugin implements Listener 
     }
 
     private void chargeThenOpen(Player player) {
-        Economy economy = Conduit.getEconomy();
+        Optional<Economy> found = Conduit.findEconomy();
+        if (found.isEmpty()) {
+            player.sendMessage(error("No economy is available to charge the access fee."));
+            return;
+        }
+        Economy economy = found.get();
         UUID id = player.getUniqueId();
         CallerToken.runWith(callerToken, () -> economy
                 .withdraw(id, ACCESS_FEE, WITHDRAW_REASON)
@@ -100,12 +107,12 @@ public final class ConduitEnderFeePlugin extends JavaPlugin implements Listener 
     }
 
     private void openEnderChest(Player player, Economy economy, BigDecimal newBalance) {
-        // The debit succeeded off-thread; open the inventory back on the player's
-        // own thread so this works correctly under both Paper and Folia.
+        // The result can arrive on any thread; the inventory is opened on the
+        // player's own thread, which Folia requires.
         player.getScheduler().run(this, task -> {
             player.openInventory(player.getEnderChest());
             player.sendMessage(success("Charged " + economy.format(ACCESS_FEE)
-                    + " — balance now " + economy.format(newBalance) + "."));
+                    + "; balance now " + economy.format(newBalance) + "."));
         }, null);
     }
 

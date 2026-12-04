@@ -10,11 +10,13 @@ import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 
 /**
- * {@code /pay <player> <amount>} — transfers funds between two online players in
- * this plugin's own economy, keeping its balances independent of any other
- * registered economy.
+ * {@code /pay <player> <amount>}: transfers funds between two online players in
+ * this plugin's own economy, through the handle of its own provider, keeping its
+ * balances independent of any other registered economy. An amount that is not
+ * greater than zero is refused before any economy call.
  */
 final class PayCommand extends Command {
 
@@ -55,8 +57,17 @@ final class PayCommand extends Command {
             payer.sendMessage(ConduitEconomyPlugin.error("'" + args[1] + "' is not a valid amount."));
             return true;
         }
+        if (amount.signum() <= 0) {
+            payer.sendMessage(ConduitEconomyPlugin.error("The amount must be greater than zero."));
+            return true;
+        }
 
-        Economy eco = plugin.economy();
+        Optional<Economy> handle = plugin.handle();
+        if (handle.isEmpty()) {
+            payer.sendMessage(ConduitEconomyPlugin.error("The example economy is not registered."));
+            return true;
+        }
+        Economy eco = handle.get();
         try {
             CallerToken.runWith(plugin.callerToken(), () ->
                     eco.transfer(payer.getUniqueId(), target.getUniqueId(), amount)
@@ -66,7 +77,7 @@ final class PayCommand extends Command {
                                 return null;
                             }));
         } catch (IllegalArgumentException e) {
-            // Synchronous boundary validation (null/zero/negative/scale overflow).
+            // The handle throws for an amount above Conduit's ceiling or beyond the currency's scale.
             payer.sendMessage(ConduitEconomyPlugin.error("Invalid amount: " + e.getMessage()));
         }
         return true;

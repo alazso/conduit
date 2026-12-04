@@ -12,8 +12,10 @@ import org.bukkit.plugin.java.JavaPlugin;
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.Economy;
+import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -23,7 +25,9 @@ import java.util.UUID;
  *
  * <p>Its consumer commands are named {@code /points} and {@code /sendpoints} so
  * they do not collide with {@code conduit-economy}'s {@code /wallet} and
- * {@code /pay}.
+ * {@code /pay}. Like {@code conduit-economy}, it consumes through
+ * {@link #handle()}, the registry handle of its own provider resolved by
+ * provider id, not through the active provider.
  */
 public final class ConduitPointsPlugin extends JavaPlugin implements Listener {
 
@@ -56,14 +60,12 @@ public final class ConduitPointsPlugin extends JavaPlugin implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         UUID id = event.getPlayer().getUniqueId();
-        Economy eco = economy;
-        CallerToken.runWith(callerToken, () -> eco.hasAccount(id).thenAccept(has -> {
-            if (!has) {
-                CallerToken.runWith(callerToken, () ->
-                        eco.createAccount(id).thenRun(() ->
-                                CallerToken.runWith(callerToken, () -> eco.deposit(id, STARTING_POINTS))));
-            }
-        }));
+        handle().ifPresent(eco -> CallerToken.runWith(callerToken, () -> eco.createAccount(id)
+                .thenAccept(created -> {
+                    if (created instanceof EconomyResult.Success) {
+                        CallerToken.runWith(callerToken, () -> eco.deposit(id, STARTING_POINTS, "starting points"));
+                    }
+                })));
     }
 
     /**
@@ -74,10 +76,12 @@ public final class ConduitPointsPlugin extends JavaPlugin implements Listener {
     }
 
     /**
-     * @return this plugin's points economy (its own provider instance)
+     * @return the registry handle of this plugin's own points provider, or
+     *         empty when it is not registered
      */
-    Economy economy() {
-        return economy;
+    Optional<Economy> handle() {
+        InMemoryPointsEconomy own = economy;
+        return own == null ? Optional.empty() : Conduit.getRegistry().getProvider(own.getName());
     }
 
     static Component info(String message) {
