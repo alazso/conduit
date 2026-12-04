@@ -113,6 +113,10 @@ public interface TransactionalEconomy extends Economy {
      * could not be performed or cannot be conclusive. A failed lookup never
      * completes with empty.
      *
+     * <p>Conduit calls this method when an interceptor vetoes a keyed request,
+     * and answers the vetoed request from its result, as described on
+     * {@link so.alaz.conduit.api.event.EconomyTransactionInterceptor}.
+     *
      * @param operationId the operation id
      * @return a future resolving the stored success, or empty
      */

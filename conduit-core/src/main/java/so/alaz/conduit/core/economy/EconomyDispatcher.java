@@ -18,6 +18,7 @@ import so.alaz.conduit.api.event.EconomyAccountEvent;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
 import so.alaz.conduit.api.exception.CapabilityNotSupportedException;
+import so.alaz.conduit.api.exception.IdempotencyMismatchException;
 import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.model.AccountEventType;
 import so.alaz.conduit.api.model.AccountPermission;
@@ -41,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -74,7 +76,9 @@ import java.util.logging.Logger;
  *       {@link IllegalArgumentException} synchronously;</li>
  *   <li>the interceptors run on the submitting thread, one context per affected
  *       account, each carrying the request; a veto answers
- *       {@code Rejected(interceptor_veto)};</li>
+ *       {@code Rejected(interceptor_veto)}, except for a request with an
+ *       operation id, which is answered from the provider's record as described
+ *       below;</li>
  *   <li>{@code execute} of the provider is called on the submitting thread
  *       before this method returns;</li>
  *   <li>the outcome is normalised by {@link Outcomes}; an {@code Indeterminate}
@@ -85,6 +89,24 @@ import java.util.logging.Logger;
  * </ol>
  * Steps 2 to 5 are evaluated in that order and the first failing check
  * decides the answer. No outcome is retried.
+ *
+ * <p>When an interceptor vetoes a request with an operation id (the provider is
+ * then a {@link TransactionalEconomy}), the dispatcher calls
+ * {@link TransactionalEconomy#findOperation} with that id before it answers,
+ * and the provider is not asked to execute:
+ * <ul>
+ *   <li>a stored success with the request's {@link Fingerprint} is returned as
+ *       a replay, with {@link EconomyResult.Success#replayed() replayed} set
+ *       and no event;</li>
+ *   <li>a stored success with any other fingerprint completes the future
+ *       exceptionally with {@link IdempotencyMismatchException};</li>
+ *   <li>an empty lookup answers {@code Rejected(interceptor_veto)};</li>
+ *   <li>a lookup that throws, returns no future, completes exceptionally or
+ *       completes with no value, and a stored success whose fingerprint cannot
+ *       be read, answer {@link EconomyResult.Indeterminate} carrying the
+ *       request's operation id.</li>
+ * </ul>
+ * The dispatcher keeps no record of its own.
  *
  * <p>An event carries a copy of the provider's entry that takes the request's
  * reason only when the entry has none, and the request's metadata only when the
@@ -559,7 +581,7 @@ public final class EconomyDispatcher implements
         }
         MutationRequest request = validated(submitted, currency);
         if (!authorised(request)) {
-            return vetoed();
+            return vetoed(request);
         }
         return Outcomes.normalise(() -> delegate.execute(request), request.operationId())
                 .thenApply(result -> publishEntries(result, request.caller(), request.reason(), request.metadata()));
@@ -646,6 +668,52 @@ public final class EconomyDispatcher implements
     private static CompletableFuture<EconomyResult> vetoed() {
         return CompletableFuture.completedFuture(new EconomyResult.Rejected(
                 EconomyResult.Rejected.INTERCEPTOR_VETO, "Aborted by pre-authorisation interceptor"));
+    }
+
+    private CompletableFuture<EconomyResult> vetoed(MutationRequest request) {
+        UUID operationId = request.operationId();
+        if (operationId == null || !(delegate instanceof TransactionalEconomy transactional)) {
+            return vetoed();
+        }
+        return Outcomes.read(() -> transactional.findOperation(operationId))
+                .handle((found, failure) -> answerVeto(request, operationId, found, failure))
+                .thenCompose(Function.identity());
+    }
+
+    private static CompletableFuture<EconomyResult> answerVeto(
+            MutationRequest request, UUID operationId, @Nullable Optional<EconomyResult.Success> found,
+            @Nullable Throwable failure) {
+
+        if (failure != null) {
+            Throwable cause = failure instanceof CompletionException && failure.getCause() != null
+                    ? failure.getCause() : failure;
+            String detail = cause.getMessage() == null ? cause.getClass().getName() : cause.getMessage();
+            return indeterminate(operationId, "The operation lookup after a veto failed: " + detail, cause);
+        }
+        if (found == null) {
+            return indeterminate(operationId, "The operation lookup after a veto completed with no value", null);
+        }
+        if (found.isEmpty()) {
+            return vetoed();
+        }
+        EconomyResult.Success stored = found.get();
+        Optional<Fingerprint> committed = Fingerprint.of(stored);
+        if (committed.isEmpty()) {
+            return indeterminate(operationId,
+                    "The stored result of the operation names no readable kind, account, currency or amount", null);
+        }
+        if (!committed.get().equals(Fingerprint.of(request))) {
+            return CompletableFuture.failedFuture(new IdempotencyMismatchException(operationId,
+                    "parameters differ from the committed operation"));
+        }
+        return CompletableFuture.completedFuture(stored.replayed() ? stored : new EconomyResult.Success(
+                stored.account(), stored.currency(), stored.newBalance(), stored.transaction(), stored.entries(),
+                stored.operationId(), true));
+    }
+
+    private static CompletableFuture<EconomyResult> indeterminate(
+            UUID operationId, String message, @Nullable Throwable cause) {
+        return CompletableFuture.completedFuture(new EconomyResult.Indeterminate(operationId, message, cause));
     }
 
     private EconomyResult publishEntries(
