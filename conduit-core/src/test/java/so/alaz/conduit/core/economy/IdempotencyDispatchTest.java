@@ -229,7 +229,8 @@ class IdempotencyDispatchTest {
     @EnumSource(Kind.class)
     void veto_committed_same_fingerprint_returns_stored_replay(Kind kind) {
         MockEconomy backing = funded();
-        Economy handle = handleOver(backing);
+        RecordingNativeEconomy provider = recordingOver(backing);
+        Economy handle = handleOver(provider);
         UUID operationId = UUID.randomUUID();
         Spec spec = specOf(kind);
         EconomyResult.Success first = (EconomyResult.Success) handle.execute(spec.keyed(operationId, "first")).join();
@@ -249,6 +250,7 @@ class IdempotencyDispatchTest {
         });
         assertThat(balances(backing)).isEqualTo(balances);
         assertThat(backing.getTransactionHistory(ALICE, 100).join()).isEqualTo(history);
+        assertThat(provider.requests()).hasSize(1);
         assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
     }
 
@@ -256,7 +258,8 @@ class IdempotencyDispatchTest {
     @MethodSource("changes")
     void veto_committed_different_fingerprint_fails_with_mismatch(Change change) {
         MockEconomy backing = funded();
-        Economy handle = handleOver(backing);
+        RecordingNativeEconomy provider = recordingOver(backing);
+        Economy handle = handleOver(provider);
         UUID operationId = UUID.randomUUID();
         assertThat(handle.execute(change.committed().keyed(operationId, null)).join())
                 .isInstanceOf(EconomyResult.Success.class);
@@ -272,6 +275,7 @@ class IdempotencyDispatchTest {
                 .isInstanceOfSatisfying(IdempotencyMismatchException.class,
                         mismatch -> assertThat(mismatch.operationId()).isEqualTo(operationId));
         assertThat(balances(backing)).isEqualTo(balances);
+        assertThat(provider.requests()).hasSize(1);
         assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
     }
 
@@ -472,6 +476,11 @@ class IdempotencyDispatchTest {
                 .withAccount(ALICE, new BigDecimal("100.00"))
                 .withAccount(BOB, BigDecimal.ZERO)
                 .build();
+    }
+
+    // Records every request and lookup, and answers them from the backing economy.
+    private static RecordingNativeEconomy recordingOver(MockEconomy backing) {
+        return new RecordingNativeEconomy().answering(backing::execute).lookingUp(backing::findOperation);
     }
 
     private static Map<UUID, BigDecimal> balances(MockEconomy backing) {

@@ -31,6 +31,7 @@ import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -415,12 +416,17 @@ class DispatchPipelineTest {
 
     @Test
     void request_with_actor_is_served_on_a_legacy_route_and_stamped_on_every_entry() {
-        Economy handle = handleOver(funded());
+        Transaction out = legacyEntry(TransactionType.TRANSFER_OUT, ALICE, "100.00", "90.00");
+        Transaction in = legacyEntry(TransactionType.TRANSFER_IN, BOB, "0.00", "10.00");
+        ScriptedEconomy provider = new ScriptedEconomy().answering(new EconomyResult.Success(ALICE,
+                ScriptedEconomy.COINS, new BigDecimal("90.00"), out, List.of(out, in), null, false));
+        Economy handle = handleOver(provider);
         UUID actor = UUID.randomUUID();
 
         EconomyResult result = handle.execute(new MutationRequest(MutationRequest.Kind.TRANSFER, ALICE, BOB, TEN,
                 handle.defaultCurrency(), null, actor, null, Map.of(), CallerToken.ANONYMOUS)).join();
 
+        assertThat(provider.calls()).containsExactly(new ScriptedEconomy.Call("transfer", ALICE, BOB, TEN, null));
         assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
             assertThat(success.entries()).hasSize(2).allSatisfy(entry -> assertThat(entry.actor()).isEqualTo(actor));
             assertThat(success.transaction()).isEqualTo(success.entries().get(0));
@@ -518,6 +524,12 @@ class DispatchPipelineTest {
                 .withAccount(ALICE, new BigDecimal("100.00"))
                 .withAccount(BOB, BigDecimal.ZERO)
                 .build();
+    }
+
+    // An entry as a provider of the legacy methods returns it: no actor.
+    private static Transaction legacyEntry(TransactionType type, UUID target, String before, String after) {
+        return new Transaction(UUID.randomUUID(), type, null, target, ScriptedEconomy.COINS, TEN,
+                new BigDecimal(before), new BigDecimal(after), null, Map.of(), Instant.now());
     }
 
     private static MutationRequest request(MutationRequest.Kind kind, UUID counterparty, Economy economy) {

@@ -244,6 +244,8 @@ class IdempotencyStoreTest {
             return store.execute(op, fp, counted(() -> ok(account)));
         });
         awaitParked(waiter);
+        assertThat(second).isNotDone();
+        assertThat(executions.get()).isEqualTo(1);
 
         release.countDown();
 

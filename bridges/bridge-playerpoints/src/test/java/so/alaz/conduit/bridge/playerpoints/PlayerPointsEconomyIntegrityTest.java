@@ -95,6 +95,32 @@ class PlayerPointsEconomyIntegrityTest {
     }
 
     @Test
+    void pay_false_with_only_the_recipient_changed_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // PlayerPoints credited the recipient and answered false without debiting the source.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                give(target, amount);
+                return false;
+            }
+        };
+        backend.give(from, 100);
+        backend.give(to, 5);
+
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.message()).contains(from + " 100 to 100", to + " 5 to 45");
+        });
+        assertThat(backend.look(from)).isEqualTo(100);
+        assertThat(backend.look(to)).isEqualTo(45);
+    }
+
+    @Test
     void pay_false_with_a_failed_read_back_is_Indeterminate() {
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
