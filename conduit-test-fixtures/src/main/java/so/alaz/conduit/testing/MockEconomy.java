@@ -9,7 +9,6 @@ import so.alaz.conduit.api.economy.MultiCurrencyEconomy;
 import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionalEconomy;
 import so.alaz.conduit.api.economy.support.AbstractEconomyProvider;
-import so.alaz.conduit.api.economy.support.IdempotencyStore;
 import so.alaz.conduit.api.exception.IdempotencyMismatchException;
 import so.alaz.conduit.api.model.AccountPermission;
 import so.alaz.conduit.api.model.Balance;
@@ -35,7 +34,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * In-memory, fully-featured economy for tests. A native provider: it extends
@@ -161,25 +159,11 @@ public final class MockEconomy extends AbstractEconomyProvider
         }
         Object fingerprint = IdempotencyStore.fingerprint(request.kind(), String.valueOf(request.counterparty()),
                 request.amount().stripTrailingZeros(), request.currency().id());
-        AtomicBoolean fresh = new AtomicBoolean();
-        EconomyResult result;
         try {
-            result = idempotency.execute(request.account(), operationId, fingerprint, () -> {
-                fresh.set(true);
-                return apply(request);
-            });
+            return done(idempotency.execute(request.account(), operationId, fingerprint, () -> apply(request)));
         } catch (IdempotencyMismatchException e) {
             return CompletableFuture.failedFuture(e);
         }
-        return done(fresh.get() ? result : replayed(result));
-    }
-
-    private static EconomyResult replayed(EconomyResult stored) {
-        if (!(stored instanceof EconomyResult.Success success)) {
-            return stored;
-        }
-        return new EconomyResult.Success(success.account(), success.currency(), success.newBalance(),
-                success.transaction(), success.entries(), success.operationId(), true);
     }
 
     private EconomyResult apply(MutationRequest request) {
