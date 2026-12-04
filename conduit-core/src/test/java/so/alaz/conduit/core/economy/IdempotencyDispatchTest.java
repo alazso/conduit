@@ -26,10 +26,12 @@ import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.registry.ProviderRegistryImpl;
+import so.alaz.conduit.core.support.GatedTransactionalEconomy;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.RecordingNativeEconomy;
 import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
+import so.alaz.taffy.test.RaceRunner;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -40,6 +42,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -49,7 +55,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Covers keyed mutations, {@link TransactionalEconomy#findOperation} through a
- * handle, and the answer to a vetoed keyed resubmission.
+ * handle, the answer to a vetoed keyed resubmission, and concurrent
+ * submissions under one key.
  */
 class IdempotencyDispatchTest {
 
@@ -388,6 +395,69 @@ class IdempotencyDispatchTest {
         });
         assertThat(provider.requests()).isEmpty();
         assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
+    }
+
+    @Test
+    void concurrent_same_key_through_the_handle_executes_once() throws Exception {
+        GatedTransactionalEconomy provider = new GatedTransactionalEconomy();
+        Economy handle = handleOver(provider);
+        UUID operationId = UUID.randomUUID();
+        MutationRequest request = new Spec(Kind.TRANSFER, ALICE, BOB, COINS, TEN).keyed(operationId, "race");
+        List<EconomyResult> results;
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            Future<List<EconomyResult>> race = caller.submit(
+                    () -> RaceRunner.race(8, submission -> handle.execute(request).join()));
+            assertThat(provider.awaitStarted()).isTrue();
+            awaitOthersParked(provider, 8);
+            provider.release();
+            results = race.get(30, TimeUnit.SECONDS);
+        } finally {
+            provider.release();
+            caller.shutdownNow();
+        }
+
+        assertThat(provider.executions()).isEqualTo(1);
+        assertThat(provider.entered()).hasSize(8).doesNotHaveDuplicates();
+        assertThat(results).hasSize(8).allSatisfy(result ->
+                assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class,
+                        success -> assertThat(success.operationId()).isEqualTo(operationId)));
+        List<EconomyResult.Success> fresh = results.stream()
+                .map(EconomyResult.Success.class::cast)
+                .filter(success -> !success.replayed())
+                .toList();
+        assertThat(fresh).hasSize(1);
+        assertThat(results.stream().map(EconomyResult.Success.class::cast).filter(EconomyResult.Success::replayed))
+                .hasSize(7)
+                .allSatisfy(replay -> assertThat(replay.entries()).isEqualTo(fresh.get(0).entries()));
+        List<EconomyTransactionEvent> published = events.ofType(EconomyTransactionEvent.class);
+        assertThat(published).extracting(event -> event.getTransaction().id())
+                .containsExactlyElementsOf(fresh.get(0).entries().stream().map(Transaction::id).toList());
+        assertThat(published).extracting(EconomyTransactionEvent::getOperationId).containsOnly(operationId);
+    }
+
+    /**
+     * Wait until {@code submissions} threads entered the provider and every one
+     * of them except the executing thread is parked on the reserved key.
+     */
+    private static void awaitOthersParked(GatedTransactionalEconomy provider, int submissions)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            List<Thread> entered = provider.entered();
+            Thread executing = provider.executing();
+            boolean parked = entered.size() == submissions && entered.stream()
+                    .filter(thread -> thread != executing)
+                    .allMatch(thread -> thread.getState() == Thread.State.WAITING);
+            if (parked) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("submissions not parked: " + entered.stream()
+                        .map(thread -> thread.getState().toString()).toList());
+            }
+            Thread.sleep(1);
+        }
     }
 
     private Economy handleOver(Economy provider) {

@@ -15,6 +15,7 @@ import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.ScriptedEconomy;
 import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
+import so.alaz.taffy.test.RaceRunner;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -22,10 +23,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -154,32 +153,35 @@ class ProviderSubscriptionTest {
             running.decrementAndGet();
         });
 
-        ExecutorService changers = Executors.newFixedThreadPool(3);
-        try {
-            AtomicReference<Thread> drainer = new AtomicReference<>();
-            Future<?> first = changers.submit(() -> {
+        AtomicReference<Thread> drainer = new AtomicReference<>();
+        AtomicBoolean drainerReturned = new AtomicBoolean();
+        AtomicBoolean drainerReturnedWhileBlocked = new AtomicBoolean(true);
+        AtomicInteger seenWhileBlocked = new AtomicInteger(-1);
+        AtomicReference<Thread.State> drainerStateWhileBlocked = new AtomicReference<>();
+        RaceRunner.<Void>race(2, changer -> {
+            if (changer == 0) {
                 drainer.set(Thread.currentThread());
                 registry.register(mock("First"), providers, ServicePriority.Normal);
-            });
-            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                drainerReturned.set(true);
+                return null;
+            }
+            try {
+                await(entered);
+                registry.register(mock("Second"), providers, ServicePriority.High);
+                registry.register(mock("Third"), providers, ServicePriority.Highest);
+                seenWhileBlocked.set(seen.size());
+                drainerReturnedWhileBlocked.set(drainerReturned.get());
+                drainerStateWhileBlocked.set(drainer.get().getState());
+            } finally {
+                release.countDown();
+            }
+            return null;
+        });
 
-            changers.submit(() -> registry.register(mock("Second"), providers, ServicePriority.High))
-                    .get(5, TimeUnit.SECONDS);
-            changers.submit(() -> registry.register(mock("Third"), providers, ServicePriority.Highest))
-                    .get(5, TimeUnit.SECONDS);
-
-            assertThat(seen).hasSize(1);
-            assertThat(first).isNotDone();
-            assertThat(drainer.get().getState()).isIn(Thread.State.WAITING, Thread.State.TIMED_WAITING);
-
-            release.countDown();
-            first.get(5, TimeUnit.SECONDS);
-            assertThat(threads).containsOnly(drainer.get());
-        } finally {
-            release.countDown();
-            changers.shutdownNow();
-        }
-
+        assertThat(seenWhileBlocked).hasValue(1);
+        assertThat(drainerReturnedWhileBlocked).isFalse();
+        assertThat(drainerStateWhileBlocked.get()).isIn(Thread.State.WAITING, Thread.State.TIMED_WAITING);
+        assertThat(threads).containsOnly(drainer.get());
         assertThat(seen).containsExactly(
                 registry.getProvider("First").orElseThrow(),
                 registry.getProvider("Second").orElseThrow(),
