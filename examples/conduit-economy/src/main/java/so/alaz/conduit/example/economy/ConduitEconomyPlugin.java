@@ -51,7 +51,7 @@ public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
     @Override
     public void onEnable() {
         this.economy = new InMemoryEconomy();
-        Conduit.getRegistry().register(Economy.class, economy, this, ServicePriority.Normal);
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         this.callerToken = Conduit.getRegistry().registerCaller(this);
 
         getServer().getPluginManager().registerEvents(this, this);
@@ -64,7 +64,7 @@ public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         if (economy != null) {
-            Conduit.getRegistry().unregister(Economy.class, economy);
+            Conduit.getRegistry().unregister(economy);
         }
     }
 

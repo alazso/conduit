@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,11 +41,10 @@ import java.util.logging.Logger;
 /**
  * Thread-safe {@link ProviderRegistry} implementation.
  *
- * <p>Implements the normative registration/resolution contract: single
- * most-derived registration, hierarchy-walking resolution by registered type,
- * {@link ServicePriority} tie-breaking (registration order within equal
- * priority), duplicate-instance rejection, deferred consumption, and per-base
- * active-provider change events.
+ * <p>An {@link Economy} provider is one registration per backend, keyed by its
+ * id ({@link Economy#getName()}, compared ignoring case). Its handle is created
+ * once, when it registers, and every economy lookup returns that handle. Any
+ * other provider keeps the hierarchy rules of the registered type.
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
@@ -57,7 +57,22 @@ import java.util.logging.Logger;
 @ApiStatus.Internal
 public final class ProviderRegistryImpl implements ProviderRegistry {
 
-    private record Registration(Class<?> service, Object provider, Plugin plugin, ServicePriority priority, long seq) {}
+    /**
+     * One registration. An economy registration has the service type
+     * {@code Economy.class}, a handle and an id; any other registration has
+     * neither.
+     */
+    private record Registration(Class<?> service, Object provider, @Nullable Economy handle, @Nullable String id,
+                                Plugin plugin, ServicePriority priority, long seq) {
+
+        boolean economy() {
+            return handle != null;
+        }
+
+        Object exposed() {
+            return handle != null ? handle : provider;
+        }
+    }
 
     private record DeferredConsumer(Class<?> service, Consumer<Object> consumer, Object provider) {}
 
@@ -67,10 +82,6 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final Map<Class<?>, List<Consumer<?>>> pending = new HashMap<>();
     private final Map<Plugin, CallerToken> callers = new IdentityHashMap<>();
     private final Set<Class<?>> trackedBases = new LinkedHashSet<>();
-    // Memoised dispatch decorators, keyed by the raw provider instance, so every
-    // resolution of the same provider returns the same decorated object (stable
-    // identity) and dispatch applies uniformly across all economy interfaces.
-    private final Map<Economy, Economy> economyDispatchers = new IdentityHashMap<>();
 
     private final EventPublisher events;
     private final InterceptorBus interceptors;
@@ -131,12 +142,21 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     @Override
+    public @NotNull Optional<Economy> getProvider(@NotNull String providerId) {
+        Objects.requireNonNull(providerId, "providerId");
+        synchronized (lock) {
+            Registration registration = economyById(providerId);
+            return Optional.ofNullable(registration == null ? null : registration.handle());
+        }
+    }
+
+    @Override
     public <T> @NotNull ProviderInfo<T> getProviderInfo(@NotNull Class<T> service) {
         synchronized (lock) {
             List<T> all = resolveAll(service);
             Registration active = activeRegistration(service);
             return new ProviderInfo<>(
-                    Optional.ofNullable(active == null ? null : service.cast(decorate(active.provider()))),
+                    Optional.ofNullable(active == null ? null : service.cast(active.exposed())),
                     all,
                     active == null ? null : active.priority(),
                     active == null ? null : active.plugin());
@@ -146,43 +166,94 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     // --- Registration ---
 
     @Override
-    public <T> void register(@NotNull Class<T> service, @NotNull T provider, @NotNull Plugin plugin, @NotNull ServicePriority priority) {
-        if (!service.isInstance(provider)) {
-            throw new IllegalArgumentException(
-                    "Provider " + provider.getClass().getName() + " is not an instance of service " + service.getName());
-        }
-        if (provider instanceof Economy economy) {
-            requireCompatibleApiVersion(economy);
-        }
+    public void register(@NotNull Economy provider, @NotNull Plugin plugin, @NotNull ServicePriority priority) {
+        Objects.requireNonNull(provider, "provider");
+        Objects.requireNonNull(plugin, "plugin");
+        Objects.requireNonNull(priority, "priority");
+        requireCompatibleApiVersion(provider);
+        String id = Objects.requireNonNull(provider.getName(), "provider id");
+        Economy handle = DispatchInvocationHandler.decorate(provider, interceptors, events, logger);
 
         List<Event> toPublish = new ArrayList<>();
         List<DeferredConsumer> deferred = new ArrayList<>();
 
         synchronized (lock) {
-            if (!instances.add(provider)) {
-                throw new IllegalStateException(
-                        "Provider instance already registered: " + provider.getClass().getName()
-                                + ". Register a multi-interface provider once under its most-derived type.");
+            requireUnregistered(provider);
+            Registration sameId = economyById(id);
+            if (sameId != null) {
+                throw new IllegalStateException("An economy provider with id '" + sameId.id()
+                        + "' is already registered; provider ids are compared ignoring case.");
             }
 
-            trackedBases.addAll(conduitBases(service));
+            trackedBases.addAll(conduitBases(Economy.class));
             Map<Class<?>, Object> before = snapshotActives();
 
-            registrations.add(new Registration(service, provider, plugin, priority, seq++));
+            instances.add(provider);
+            registrations.add(new Registration(Economy.class, provider, handle, id, plugin, priority, seq++));
 
             Map<Class<?>, Object> after = snapshotActives();
 
-            toPublish.add(new ProviderRegisterEvent<>(service, provider, priority, plugin));
+            toPublish.add(new ProviderRegisterEvent<>(Economy.class, provider, priority, plugin));
             collectActiveChanges(before, after, toPublish);
-            collectPending(service, deferred);
+            collectPending(deferred);
         }
 
         dispatch(toPublish, deferred);
     }
 
     @Override
-    public <T> void unregister(@NotNull Class<T> service, @NotNull T provider) {
+    @Deprecated(since = "0.4.0")
+    public <T> void register(@NotNull Class<T> service, @NotNull T provider, @NotNull Plugin plugin, @NotNull ServicePriority priority) {
+        if (!service.isInstance(provider)) {
+            throw new IllegalArgumentException(
+                    "Provider " + provider.getClass().getName() + " is not an instance of service " + service.getName());
+        }
+        if (provider instanceof Economy economy) {
+            register(economy, plugin, priority);
+            return;
+        }
+
         List<Event> toPublish = new ArrayList<>();
+        List<DeferredConsumer> deferred = new ArrayList<>();
+
+        synchronized (lock) {
+            requireUnregistered(provider);
+
+            trackedBases.addAll(conduitBases(service));
+            Map<Class<?>, Object> before = snapshotActives();
+
+            instances.add(provider);
+            registrations.add(new Registration(service, provider, null, null, plugin, priority, seq++));
+
+            Map<Class<?>, Object> after = snapshotActives();
+
+            toPublish.add(new ProviderRegisterEvent<>(service, provider, priority, plugin));
+            collectActiveChanges(before, after, toPublish);
+            collectPending(deferred);
+        }
+
+        dispatch(toPublish, deferred);
+    }
+
+    @Override
+    public void unregister(@NotNull Economy provider) {
+        Objects.requireNonNull(provider, "provider");
+        remove(Economy.class, provider);
+    }
+
+    @Override
+    @Deprecated(since = "0.4.0")
+    public <T> void unregister(@NotNull Class<T> service, @NotNull T provider) {
+        if (provider instanceof Economy economy) {
+            unregister(economy);
+            return;
+        }
+        remove(service, provider);
+    }
+
+    private void remove(Class<?> service, Object provider) {
+        List<Event> toPublish = new ArrayList<>();
+        List<DeferredConsumer> deferred = new ArrayList<>();
 
         synchronized (lock) {
             Map<Class<?>, Object> before = snapshotActives();
@@ -191,16 +262,18 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 return;
             }
             instances.remove(provider);
-            if (provider instanceof Economy) {
-                economyDispatchers.remove(provider);
-            }
             Map<Class<?>, Object> after = snapshotActives();
 
-            toPublish.add(new ProviderUnregisterEvent<>(service, provider));
+            toPublish.add(unregisterEvent(service, provider));
             collectActiveChanges(before, after, toPublish);
+            collectPending(deferred);
         }
 
-        dispatch(toPublish, List.of());
+        dispatch(toPublish, deferred);
+    }
+
+    private static <T> ProviderUnregisterEvent<T> unregisterEvent(Class<T> service, Object provider) {
+        return new ProviderUnregisterEvent<>(service, service.cast(provider));
     }
 
     // --- Deferred consumption ---
@@ -237,28 +310,106 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         interceptors.unregister(interceptor);
     }
 
+    /**
+     * Force economy resolution to prefer the provider with this id, compared
+     * ignoring case, regardless of priority. {@code null} restores automatic
+     * (priority-based) selection.
+     *
+     * @param name the provider id to prefer, or {@code null}
+     */
+    public void setEconomyProviderOverride(@Nullable String name) {
+        synchronized (lock) {
+            this.economyProviderOverride = name;
+        }
+    }
+
     // --- Internals ---
+
+    private void requireUnregistered(Object provider) {
+        if (instances.contains(provider)) {
+            throw new IllegalStateException(
+                    "Provider instance already registered: " + provider.getClass().getName() + ".");
+        }
+    }
+
+    private @Nullable Registration economyById(String id) {
+        for (Registration r : registrations) {
+            if (r.economy() && Objects.requireNonNull(r.id()).equalsIgnoreCase(id)) {
+                return r;
+            }
+        }
+        return null;
+    }
 
     @SuppressWarnings("unchecked")
     private <T> @Nullable T resolveActive(Class<T> service) {
         Registration active = activeRegistration(service);
-        return active == null ? null : (T) decorate(active.provider());
+        return active == null ? null : (T) active.exposed();
+    }
+
+    private static boolean isEconomyType(Class<?> service) {
+        return Economy.class.isAssignableFrom(service);
     }
 
     /**
-     * Wrap economy providers in the dispatch decorator (memoised per raw
-     * instance for stable identity); pass non-economy providers through
-     * unchanged. Always invoked under {@code lock}.
+     * For {@link Economy} or one of its subtypes, the active economy
+     * registration if its handle is an instance of {@code service}; for any
+     * other type, the highest-priority registration whose registered type is
+     * assignable to {@code service}.
      */
-    private Object decorate(Object provider) {
-        if (provider instanceof Economy economy) {
-            if (DispatchInvocationHandler.isDecorated(economy)) {
-                return economy;
-            }
-            return economyDispatchers.computeIfAbsent(economy,
-                    e -> DispatchInvocationHandler.decorate(e, interceptors, events, logger));
+    private @Nullable Registration activeRegistration(Class<?> service) {
+        if (isEconomyType(service)) {
+            Registration active = activeEconomy();
+            return active != null && service.isInstance(active.handle()) ? active : null;
         }
-        return provider;
+        Registration best = null;
+        for (Registration r : registrations) {
+            if (service.isAssignableFrom(r.service()) && (best == null || higherPriority(r, best))) {
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    private @Nullable Registration activeEconomy() {
+        String override = economyProviderOverride;
+        if (override != null) {
+            Registration overridden = economyById(override);
+            if (overridden != null) {
+                return overridden;
+            }
+        }
+        Registration best = null;
+        for (Registration r : registrations) {
+            if (r.economy() && (best == null || higherPriority(r, best))) {
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    private static boolean matches(Registration r, Class<?> service) {
+        return isEconomyType(service)
+                ? r.economy() && service.isInstance(r.handle())
+                : service.isAssignableFrom(r.service());
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> List<T> resolveAll(Class<T> service) {
+        List<Registration> matches = new ArrayList<>();
+        for (Registration r : registrations) {
+            if (matches(r, service)) {
+                matches.add(r);
+            }
+        }
+        matches.sort(Comparator
+                .comparingInt((Registration r) -> r.priority().ordinal()).reversed()
+                .thenComparingLong(Registration::seq));
+        List<T> out = new ArrayList<>(matches.size());
+        for (Registration r : matches) {
+            out.add((T) r.exposed());
+        }
+        return List.copyOf(out);
     }
 
     private static void requireCompatibleApiVersion(Economy economy) {
@@ -299,57 +450,6 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
     }
 
-    private @Nullable Registration activeRegistration(Class<?> service) {
-        String override = economyProviderOverride;
-        Registration best = null;
-        Registration overridden = null;
-        for (Registration r : registrations) {
-            if (!service.isAssignableFrom(r.service())) {
-                continue;
-            }
-            if (best == null || higherPriority(r, best)) {
-                best = r;
-            }
-            if (override != null
-                    && r.provider() instanceof Economy economy
-                    && economy.getName().equalsIgnoreCase(override)
-                    && (overridden == null || higherPriority(r, overridden))) {
-                overridden = r;
-            }
-        }
-        return overridden != null ? overridden : best;
-    }
-
-    /**
-     * Force economy resolution to prefer the named provider regardless of
-     * priority. {@code null} restores automatic (priority-based) selection.
-     *
-     * @param name the provider name to prefer, or {@code null}
-     */
-    public void setEconomyProviderOverride(@Nullable String name) {
-        synchronized (lock) {
-            this.economyProviderOverride = name;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private <T> List<T> resolveAll(Class<T> service) {
-        List<Registration> matches = new ArrayList<>();
-        for (Registration r : registrations) {
-            if (service.isAssignableFrom(r.service())) {
-                matches.add(r);
-            }
-        }
-        matches.sort(Comparator
-                .comparingInt((Registration r) -> r.priority().ordinal()).reversed()
-                .thenComparingLong(Registration::seq));
-        List<T> out = new ArrayList<>(matches.size());
-        for (Registration r : matches) {
-            out.add((T) decorate(r.provider()));
-        }
-        return List.copyOf(out);
-    }
-
     /** Higher priority wins; within equal priority, earlier registration (lower seq) wins. */
     private static boolean higherPriority(Registration candidate, Registration current) {
         int byPriority = Integer.compare(candidate.priority().ordinal(), current.priority().ordinal());
@@ -379,20 +479,24 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
     }
 
-    private void collectPending(Class<?> registeredService, List<DeferredConsumer> out) {
-        for (Map.Entry<Class<?>, List<Consumer<?>>> entry : pending.entrySet()) {
-            Class<?> wanted = entry.getKey();
-            if (wanted.isAssignableFrom(registeredService)) {
-                Object active = resolveActive(wanted);
-                if (active != null) {
-                    for (Consumer<?> consumer : entry.getValue()) {
-                        @SuppressWarnings("unchecked")
-                        Consumer<Object> typed = (Consumer<Object>) consumer;
-                        out.add(new DeferredConsumer(wanted, typed, active));
-                    }
-                    entry.setValue(new ArrayList<>());
-                }
+    /**
+     * Hand every waiting {@code whenProviderAvailable} consumer whose service
+     * now resolves to the provider it resolves to, and forget it.
+     */
+    private void collectPending(List<DeferredConsumer> out) {
+        Iterator<Map.Entry<Class<?>, List<Consumer<?>>>> it = pending.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Class<?>, List<Consumer<?>>> entry = it.next();
+            Object active = resolveActive(entry.getKey());
+            if (active == null) {
+                continue;
             }
+            for (Consumer<?> consumer : entry.getValue()) {
+                @SuppressWarnings("unchecked")
+                Consumer<Object> typed = (Consumer<Object>) consumer;
+                out.add(new DeferredConsumer(entry.getKey(), typed, active));
+            }
+            it.remove();
         }
     }
 

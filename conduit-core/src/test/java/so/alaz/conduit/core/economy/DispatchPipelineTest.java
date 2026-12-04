@@ -507,7 +507,7 @@ class DispatchPipelineTest {
     }
 
     private Economy handleOver(Economy provider) {
-        registry.register(Economy.class, provider, TestPlugins.named("Provider"), ServicePriority.Normal);
+        registry.register(provider, TestPlugins.named("Provider"), ServicePriority.Normal);
         return registry.getProvider(Economy.class).orElseThrow();
     }
 

@@ -9,7 +9,6 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 
 import java.util.concurrent.Executor;
 
@@ -44,7 +43,7 @@ public final class PlayerPointsBridgePlugin extends JavaPlugin {
         Executor asyncExecutor = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
         this.economy = new PlayerPointsEconomy(new PlayerPointsBackendImpl(api), asyncExecutor);
 
-        Conduit.getRegistry().register(Economy.class, economy, this, ServicePriority.Normal);
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
                 "Registered PlayerPoints economy provider with Conduit.", NamedTextColor.GREEN));
     }
@@ -52,7 +51,7 @@ public final class PlayerPointsBridgePlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         if (economy != null) {
-            Conduit.getRegistry().unregister(Economy.class, economy);
+            Conduit.getRegistry().unregister(economy);
         }
     }
 }

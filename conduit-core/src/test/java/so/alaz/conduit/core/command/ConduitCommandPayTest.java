@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.registry.ProviderRegistryImpl;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
@@ -44,7 +43,7 @@ class ConduitCommandPayTest {
                 .build();
         events = new RecordingEventPublisher();
         ProviderRegistryImpl registry = new ProviderRegistryImpl(events, new InterceptorBus());
-        registry.register(Economy.class, backing, TestPlugins.named("Test"), ServicePriority.Normal);
+        registry.register(backing, TestPlugins.named("Test"), ServicePriority.Normal);
         Conduit.init(registry);
         events.clear();
     }

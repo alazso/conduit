@@ -24,7 +24,9 @@ import java.util.logging.Level;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SuppressWarnings("rawtypes") // ofType(ActiveProviderChangeEvent.class) intentionally uses the raw event type
+// rawtypes: ofType(ActiveProviderChangeEvent.class) uses the raw event type.
+// deprecation: the typed register and unregister are the calls for non-economy types.
+@SuppressWarnings({"rawtypes", "deprecation"})
 class ProviderRegistryImplTest {
 
     // Sibling extension interfaces over a common base, mirroring the economy hierarchy.

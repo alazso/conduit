@@ -47,11 +47,11 @@ class ConduitPlaceholderExpansionTest {
 
     @Test
     void cached_balance_from_a_replaced_provider_is_not_rendered() {
-        registry.register(Economy.class, mock("Old", "100.00"), plugin, ServicePriority.Normal);
+        registry.register(mock("Old", "100.00"), plugin, ServicePriority.Normal);
         expansion.onRequest(player, "balance");
         assertThat(expansion.onRequest(player, "balance")).isEqualTo("100.00");
 
-        registry.register(Economy.class, mock("New", "7.00"), plugin, ServicePriority.High);
+        registry.register(mock("New", "7.00"), plugin, ServicePriority.High);
 
         assertThat(expansion.onRequest(player, "balance")).isEqualTo(ConduitPlaceholderExpansion.LOADING);
         assertThat(expansion.onRequest(player, "balance")).isEqualTo("7.00");
@@ -81,7 +81,7 @@ class ConduitPlaceholderExpansionTest {
                         throw e.getCause();
                     }
                 });
-        registry.register(Economy.class, flaky, plugin, ServicePriority.Normal);
+        registry.register(flaky, plugin, ServicePriority.Normal);
 
         String first = expansion.onRequest(player, "balance");
         String second = expansion.onRequest(player, "balance");
@@ -94,7 +94,7 @@ class ConduitPlaceholderExpansionTest {
 
     @Test
     void lookup_after_disable_does_not_throw() {
-        registry.register(Economy.class, mock("Mock", "5.00"), plugin, ServicePriority.Normal);
+        registry.register(mock("Mock", "5.00"), plugin, ServicePriority.Normal);
         expansion.onRequest(player, "balance");
 
         Conduit.shutdown();

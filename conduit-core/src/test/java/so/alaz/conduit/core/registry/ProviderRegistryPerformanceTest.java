@@ -28,7 +28,7 @@ class ProviderRegistryPerformanceTest {
     @Test
     void resolution_stays_fast_under_repeated_lookups() {
         ProviderRegistryImpl registry = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus());
-        registry.register(Economy.class, MockEconomy.builder().build(), TestPlugins.named("Eco"), ServicePriority.Normal);
+        registry.register(MockEconomy.builder().build(), TestPlugins.named("Eco"), ServicePriority.Normal);
 
         assertTimeoutPreemptively(GENEROUS_BUDGET, () -> {
             for (int i = 0; i < RESOLUTIONS; i++) {
@@ -40,7 +40,7 @@ class ProviderRegistryPerformanceTest {
     @Test
     void registry_is_threadsafe_under_concurrent_access() throws InterruptedException {
         ProviderRegistryImpl registry = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus());
-        registry.register(Economy.class, MockEconomy.builder().build(), TestPlugins.named("Eco"), ServicePriority.Normal);
+        registry.register(MockEconomy.builder().build(), TestPlugins.named("Eco"), ServicePriority.Normal);
 
         int threads = 8;
         var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);

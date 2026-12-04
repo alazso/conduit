@@ -6,7 +6,6 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 
 /**
  * Reference bridge plugin: registers the {@link TemplateEconomy} provider with
@@ -20,7 +19,7 @@ public final class TemplateBridgePlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         this.economy = new TemplateEconomy();
-        Conduit.getRegistry().register(Economy.class, economy, this, ServicePriority.Normal);
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
                 "Registered Template economy provider with Conduit.", NamedTextColor.GREEN));
     }
@@ -28,7 +27,7 @@ public final class TemplateBridgePlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         if (economy != null) {
-            Conduit.getRegistry().unregister(Economy.class, economy);
+            Conduit.getRegistry().unregister(economy);
         }
     }
 }

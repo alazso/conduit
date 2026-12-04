@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
@@ -54,8 +53,7 @@ class ConduitFacadeConvenienceTest {
     }
 
     private void registerEconomy() {
-        registry.register(Economy.class,
-                MockEconomy.builder().name("Mock").withCurrency("coins", "$", 2).build(),
+        registry.register(MockEconomy.builder().name("Mock").withCurrency("coins", "$", 2).build(),
                 plugin, ServicePriority.Normal);
     }
 

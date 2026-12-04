@@ -49,7 +49,11 @@ import java.util.concurrent.CompletableFuture;
 public interface Economy extends Capable {
 
     /**
-     * @return the provider's display name
+     * The stable provider id. It is constant for the life of the provider and is
+     * compared ignoring case; the registry refuses a second provider with the
+     * same id.
+     *
+     * @return the provider id
      */
     @NotNull String getName();
 

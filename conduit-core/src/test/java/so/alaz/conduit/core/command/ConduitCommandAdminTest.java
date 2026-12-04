@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.Conduit;
-import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
 import so.alaz.conduit.api.model.Transaction;
@@ -53,7 +52,7 @@ class ConduitCommandAdminTest {
         events = new RecordingEventPublisher();
         interceptors = new InterceptorBus();
         ProviderRegistryImpl registry = new ProviderRegistryImpl(events, interceptors);
-        registry.register(Economy.class, backing, TestPlugins.named("Test"), ServicePriority.Normal);
+        registry.register(backing, TestPlugins.named("Test"), ServicePriority.Normal);
         Conduit.init(registry);
         events.clear();
         command = new ConduitCommand(null, InlineScheduler.INSTANCE);
