@@ -397,7 +397,7 @@ public final class EconomyDispatcher implements
         CallerToken caller = CallerToken.current();
         Map<String, String> metadata = TransactionContext.currentMetadata();
 
-        if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, currency, caller))) {
+        if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, currency, caller, null))) {
             return CompletableFuture.completedFuture(
                     new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
         }
@@ -428,8 +428,8 @@ public final class EconomyDispatcher implements
         CallerToken caller = CallerToken.current();
         Map<String, String> metadata = TransactionContext.currentMetadata();
 
-        if (!interceptors.preAuthorize(new InterceptContext(from, amount, TransactionType.TRANSFER_OUT, currency, caller))
-                || !interceptors.preAuthorize(new InterceptContext(to, amount, TransactionType.TRANSFER_IN, currency, caller))) {
+        if (!interceptors.preAuthorize(new InterceptContext(from, amount, TransactionType.TRANSFER_OUT, currency, caller, null))
+                || !interceptors.preAuthorize(new InterceptContext(to, amount, TransactionType.TRANSFER_IN, currency, caller, null))) {
             return CompletableFuture.completedFuture(
                     new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
         }
@@ -450,7 +450,7 @@ public final class EconomyDispatcher implements
         AmountValidator.validateMagnitude(amount, defaultCurrency());
         CallerToken caller = CallerToken.current();
 
-        if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller))) {
+        if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller, null))) {
             return CompletableFuture.completedFuture(
                     new EconomyResult.Rejected("Aborted by pre-authorisation interceptor"));
         }

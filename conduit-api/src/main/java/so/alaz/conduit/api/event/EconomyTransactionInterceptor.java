@@ -2,8 +2,10 @@ package so.alaz.conduit.api.event;
 
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import so.alaz.conduit.api.caller.CallerToken;
+import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.model.Currency;
 import so.alaz.conduit.api.model.TransactionType;
 
@@ -13,10 +15,15 @@ import java.util.UUID;
 /**
  * Synchronous pre-authorisation hook for economy operations.
  *
- * <p>Runs before the async operation starts, on the thread that initiated the
+ * <p>Runs before the provider is called, on the thread that submitted the
  * economy call (on Folia, the entity's region thread; on Paper, typically the
  * main thread). Implementations must be thread-safe and must not block. Return
- * {@code false} to abort — no {@link EconomyTransactionEvent} will fire.
+ * {@code false} to abort; no {@link EconomyTransactionEvent} fires for an
+ * aborted operation.
+ *
+ * <p>The provider's future of an allowed operation completes on a thread the
+ * provider defines, and the events that follow it are asynchronous and
+ * delivered at most once.
  */
 @FunctionalInterface
 @ApiStatus.AvailableSince("1.0.0")
@@ -29,19 +36,24 @@ public interface EconomyTransactionInterceptor {
     boolean intercept(@NotNull InterceptContext context);
 
     /**
-     * The operation about to be attempted.
+     * The operation about to be attempted, for one affected account. Only
+     * Conduit constructs it.
      *
      * @param target   the account affected
      * @param amount   the operation magnitude
      * @param type     the operation type
      * @param currency the currency involved
      * @param caller   the initiating caller
+     * @param request  the whole request, which also carries the counterparty,
+     *                 actor, metadata and operation id; {@code null} only for a
+     *                 bank mutation, which has no request
      */
     record InterceptContext(
             @NotNull UUID target,
             @NotNull BigDecimal amount,
             @NotNull TransactionType type,
             @NotNull Currency currency,
-            @NotNull CallerToken caller
+            @NotNull CallerToken caller,
+            @Nullable MutationRequest request
     ) {}
 }

@@ -35,7 +35,7 @@ class InterceptorBusTest {
 
     private static InterceptContext context() {
         return new InterceptContext(UUID.randomUUID(), new BigDecimal("10.00"),
-                TransactionType.WITHDRAWAL, CURRENCY, CallerToken.ANONYMOUS);
+                TransactionType.WITHDRAWAL, CURRENCY, CallerToken.ANONYMOUS, null);
     }
 
     @Test
