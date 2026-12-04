@@ -11,8 +11,8 @@ import java.math.BigDecimal;
  * <p>Economies that support only a single currency expose it via
  * {@link so.alaz.conduit.api.economy.Economy#defaultCurrency()}. The currency,
  * not the provider, defines the allowed monetary precision via
- * {@link #decimalPlaces()}; amounts whose scale exceeds that precision are
- * rejected at the API boundary.
+ * {@link #decimalPlaces()}; amounts whose scale exceeds that precision once
+ * their trailing zeros are removed are rejected at the API boundary.
  */
 @ApiStatus.AvailableSince("1.0.0")
 public interface Currency {
@@ -39,8 +39,13 @@ public interface Currency {
     @NotNull String symbol();
 
     /**
-     * @return the number of fractional digits this currency permits. Amounts
-     *         whose {@link BigDecimal#scale()} exceeds this value are rejected.
+     * The number of fractional digits this currency permits. An amount is
+     * checked after its trailing zeros are removed: one whose remaining
+     * {@link BigDecimal#scale()} exceeds this value is rejected, and one that
+     * only carries extra trailing zeros is accepted at this scale. Amounts are
+     * never rounded.
+     *
+     * @return the number of fractional digits this currency permits
      */
     int decimalPlaces();
 

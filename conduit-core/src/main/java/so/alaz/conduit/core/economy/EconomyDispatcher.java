@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -201,9 +202,9 @@ public final class EconomyDispatcher implements
     }
 
     private CompletableFuture<EconomyResult> depositInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        AmountValidator.validateMagnitude(amount, defaultCurrency());
-        return mutate(uuid, amount, defaultCurrency(), TransactionType.DEPOSIT, reason,
-                reason == null ? () -> delegate.deposit(uuid, amount) : () -> delegate.deposit(uuid, amount, reason));
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
+        return mutate(uuid, checked, defaultCurrency(), TransactionType.DEPOSIT, reason,
+                reason == null ? () -> delegate.deposit(uuid, checked) : () -> delegate.deposit(uuid, checked, reason));
     }
 
     @Override
@@ -217,29 +218,29 @@ public final class EconomyDispatcher implements
     }
 
     private CompletableFuture<EconomyResult> withdrawInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        AmountValidator.validateMagnitude(amount, defaultCurrency());
-        return mutate(uuid, amount, defaultCurrency(), TransactionType.WITHDRAWAL, reason,
-                reason == null ? () -> delegate.withdraw(uuid, amount) : () -> delegate.withdraw(uuid, amount, reason));
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
+        return mutate(uuid, checked, defaultCurrency(), TransactionType.WITHDRAWAL, reason,
+                reason == null ? () -> delegate.withdraw(uuid, checked) : () -> delegate.withdraw(uuid, checked, reason));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        AmountValidator.validateAbsolute(amount, defaultCurrency());
-        return mutate(uuid, amount, defaultCurrency(), TransactionType.ADMIN_SET, null, () -> delegate.set(uuid, amount));
+        BigDecimal checked = AmountValidator.validateAbsolute(amount, defaultCurrency());
+        return mutate(uuid, checked, defaultCurrency(), TransactionType.ADMIN_SET, null, () -> delegate.set(uuid, checked));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount) {
         requireDistinctAccounts(from, to);
         return transferInternal(from, to, amount, defaultCurrency(), null,
-                () -> delegate.transfer(from, to, amount));
+                checked -> delegate.transfer(from, to, checked));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason) {
         requireDistinctAccounts(from, to);
         return transferInternal(from, to, amount, defaultCurrency(), reason,
-                () -> delegate.transfer(from, to, amount, reason));
+                checked -> delegate.transfer(from, to, checked, reason));
     }
 
     // --- Multi-currency ---
@@ -261,23 +262,23 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deposit(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        AmountValidator.validateMagnitude(amount, currency);
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
         MultiCurrencyEconomy multi = multi();
-        return mutate(uuid, amount, currency, TransactionType.DEPOSIT, null, () -> multi.deposit(uuid, amount, currency));
+        return mutate(uuid, checked, currency, TransactionType.DEPOSIT, null, () -> multi.deposit(uuid, checked, currency));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        AmountValidator.validateMagnitude(amount, currency);
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
         MultiCurrencyEconomy multi = multi();
-        return mutate(uuid, amount, currency, TransactionType.WITHDRAWAL, null, () -> multi.withdraw(uuid, amount, currency));
+        return mutate(uuid, checked, currency, TransactionType.WITHDRAWAL, null, () -> multi.withdraw(uuid, checked, currency));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull Currency currency) {
-        AmountValidator.validateMagnitude(amount, currency);
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, currency);
         MultiCurrencyEconomy multi = multi();
-        return transferInternal(from, to, amount, currency, null, () -> multi.transfer(from, to, amount, currency));
+        return transferInternal(from, to, checked, currency, null, normalised -> multi.transfer(from, to, normalised, currency));
     }
 
     // --- Transactional ---
@@ -295,20 +296,20 @@ public final class EconomyDispatcher implements
     @Override
     public @NotNull CompletableFuture<EconomyResult> depositIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.DEPOSIT, () -> tx.depositIdempotent(uuid, amount, operationId));
+        return idempotent(uuid, amount, TransactionType.DEPOSIT, checked -> tx.depositIdempotent(uuid, checked, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> withdrawIdempotent(@NotNull UUID uuid, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
-        return idempotent(uuid, amount, TransactionType.WITHDRAWAL, () -> tx.withdrawIdempotent(uuid, amount, operationId));
+        return idempotent(uuid, amount, TransactionType.WITHDRAWAL, checked -> tx.withdrawIdempotent(uuid, checked, operationId));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> transferIdempotent(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull UUID operationId) {
         TransactionalEconomy tx = transactional();
         requireDistinctAccounts(from, to);
-        return idempotent(from, amount, TransactionType.TRANSFER_OUT, () -> tx.transferIdempotent(from, to, amount, operationId));
+        return idempotent(from, amount, TransactionType.TRANSFER_OUT, checked -> tx.transferIdempotent(from, to, checked, operationId));
     }
 
     // --- Banking ---
@@ -335,18 +336,18 @@ public final class EconomyDispatcher implements
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> bankDeposit(@NotNull String name, @NotNull UUID depositor, @NotNull BigDecimal amount) {
-        AmountValidator.validateMagnitude(amount, defaultCurrency());
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return mutate(depositor, amount, defaultCurrency(), TransactionType.BANK_DEPOSIT, null,
-                () -> banking.bankDeposit(name, depositor, amount));
+        return mutate(depositor, checked, defaultCurrency(), TransactionType.BANK_DEPOSIT, null,
+                () -> banking.bankDeposit(name, depositor, checked));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> bankWithdraw(@NotNull String name, @NotNull UUID withdrawer, @NotNull BigDecimal amount) {
-        AmountValidator.validateMagnitude(amount, defaultCurrency());
+        BigDecimal checked = AmountValidator.validateMagnitude(amount, defaultCurrency());
         BankingEconomy banking = banking();
-        return mutate(withdrawer, amount, defaultCurrency(), TransactionType.BANK_WITHDRAWAL, null,
-                () -> banking.bankWithdraw(name, withdrawer, amount));
+        return mutate(withdrawer, checked, defaultCurrency(), TransactionType.BANK_WITHDRAWAL, null,
+                () -> banking.bankWithdraw(name, withdrawer, checked));
     }
 
     @Override
@@ -419,11 +420,11 @@ public final class EconomyDispatcher implements
      */
     @SuppressWarnings("deprecation")
     private CompletableFuture<EconomyResult> transferInternal(
-            UUID from, UUID to, BigDecimal amount, Currency currency, @Nullable String reason,
-            Supplier<CompletableFuture<EconomyResult>> op) {
+            UUID from, UUID to, BigDecimal requested, Currency currency, @Nullable String reason,
+            Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
 
         requireDistinctAccounts(from, to);
-        AmountValidator.validateMagnitude(amount, currency);
+        BigDecimal amount = AmountValidator.validateMagnitude(requested, currency);
         CallerToken caller = CallerToken.current();
         Map<String, String> metadata = TransactionContext.currentMetadata();
 
@@ -432,7 +433,7 @@ public final class EconomyDispatcher implements
             return vetoed();
         }
 
-        return op.get().thenCompose(result -> {
+        return op.apply(amount).thenCompose(result -> {
             if (!(result instanceof EconomyResult.Success success)) {
                 return CompletableFuture.completedFuture(result);
             }
@@ -443,9 +444,9 @@ public final class EconomyDispatcher implements
     }
 
     private CompletableFuture<EconomyResult> idempotent(
-            UUID target, BigDecimal amount, TransactionType type, Supplier<CompletableFuture<EconomyResult>> op) {
+            UUID target, BigDecimal requested, TransactionType type, Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
 
-        AmountValidator.validateMagnitude(amount, defaultCurrency());
+        BigDecimal amount = AmountValidator.validateMagnitude(requested, defaultCurrency());
         CallerToken caller = CallerToken.current();
 
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, defaultCurrency(), caller, null))) {
@@ -456,7 +457,7 @@ public final class EconomyDispatcher implements
         // a fresh execution from a replay and deliberately does not publish a
         // transaction event here. Consumers observe idempotent history through
         // getTransactionHistory instead.
-        return op.get();
+        return op.apply(amount);
     }
 
     private static CompletableFuture<EconomyResult> vetoed() {

@@ -32,11 +32,18 @@ import java.util.concurrent.CompletableFuture;
  * <h3>Amount semantics (normative)</h3>
  * All {@code amount} parameters on {@link #deposit}, {@link #withdraw}, and
  * {@link #transfer} are <strong>magnitudes</strong>: the sign is implied by the
- * method name. A {@code null}, negative, or zero amount, or an amount whose
- * scale exceeds {@link Currency#decimalPlaces()}, is a programming error and
- * throws {@link IllegalArgumentException} synchronously at the call boundary:
- * the returned future does not carry these failures. {@link #set(UUID, BigDecimal)}
- * additionally permits zero (a legitimate balance state) but rejects negatives.
+ * method name. A {@code null}, negative, or zero amount, an amount above
+ * Conduit's per-operation ceiling of {@code 1e15}, or an amount whose scale
+ * exceeds {@link Currency#decimalPlaces()} once its trailing zeros are removed,
+ * is a programming error and throws {@link IllegalArgumentException}
+ * synchronously at the call boundary: the returned future does not carry these
+ * failures. {@link #set(UUID, BigDecimal)} additionally permits zero (a
+ * legitimate balance state) but rejects negatives.
+ *
+ * <p>Amounts are never rounded. Removing trailing zeros is the only
+ * normalisation: {@code 1.000} on a two-decimal currency is accepted and reaches
+ * the provider as {@code 1.00}, and {@code 5.0} on a zero-decimal currency
+ * reaches it as {@code 5}.
  */
 @ApiStatus.AvailableSince("1.0.0")
 public interface Economy extends Capable {
