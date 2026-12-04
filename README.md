@@ -269,7 +269,7 @@ In 0.3.x the request's metadata was merged into every published entry and replac
 
 | Module | Description |
 | --- | --- |
-| `conduit-api` | The public API: interfaces, records, results. No implementation, no shaded dependencies. |
+| `conduit-api` | The public API: interfaces, records, results, the default `execute` routing and the transaction builder. No shaded dependencies. |
 | `conduit-core` | The runtime plugin: provider registry, dispatch, events, commands, metrics. |
 | `bridges/bridge-essentialsx` | Native EssentialsX Economy bridge. |
 | `bridges/bridge-playerpoints` | Native PlayerPoints bridge. |

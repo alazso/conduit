@@ -21,6 +21,10 @@ import java.util.function.Supplier;
  * In-memory deduplication of keyed operations, scoped per
  * {@code (account, operationId)} pair.
  *
+ * <p>Contract 1.1 makes an operation id unique per provider, not per account.
+ * This class keeps its 0.3.x per-account key; the replacement in
+ * {@code conduit-test-fixtures} is keyed by the operation id alone.
+ *
  * <p>A test helper only. It keeps every entry in memory without a bound, loses
  * them all when the instance is discarded, and records a result after the
  * operation has run instead of in the same storage transaction as the balance
