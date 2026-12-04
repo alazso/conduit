@@ -32,13 +32,23 @@ import java.util.concurrent.CompletableFuture;
  * <h3>Amount semantics (normative)</h3>
  * All {@code amount} parameters on {@link #deposit}, {@link #withdraw}, and
  * {@link #transfer} are <strong>magnitudes</strong>: the sign is implied by the
- * method name. A {@code null}, negative, or zero amount, an amount above
- * Conduit's per-operation ceiling of {@code 1e15}, or an amount whose scale
- * exceeds {@link Currency#decimalPlaces()} once its trailing zeros are removed,
- * is a programming error and throws {@link IllegalArgumentException}
- * synchronously at the call boundary: the returned future does not carry these
- * failures. {@link #set(UUID, BigDecimal)} additionally permits zero (a
+ * method name. {@link #set(UUID, BigDecimal)} additionally permits zero (a
  * legitimate balance state) but rejects negatives.
+ *
+ * <p>On a Conduit handle, a {@code null}, negative, or zero amount (a negative
+ * one for {@code set}) and a transfer from an account to itself are programming
+ * errors: they throw {@link IllegalArgumentException} synchronously at the call
+ * boundary, before any other check, and the returned future does not carry
+ * them. An amount above Conduit's per-operation ceiling of {@code 1e15}, or an
+ * amount whose scale exceeds {@link Currency#decimalPlaces()} of the
+ * provider's currency once its trailing zeros are removed, also throws
+ * {@link IllegalArgumentException} synchronously, but only when the checks
+ * before it pass. A retired handle answers {@code Rejected(provider_retired)}, a
+ * request with an operation id to a provider that is not a
+ * {@link TransactionalEconomy} answers {@code Unsupported("idempotency")}, and a
+ * currency the provider does not know answers {@code CurrencyNotSupported} or
+ * {@code Unsupported("currency")}; each of these answers comes without the
+ * exception.
  *
  * <p>Amounts are never rounded. Removing trailing zeros is the only
  * normalisation: {@code 1.000} on a two-decimal currency is accepted and reaches
@@ -335,8 +345,10 @@ public interface Economy extends Capable {
      *       {@link #set(UUID, BigDecimal)};</li>
      *   <li>a request in another currency on a {@link MultiCurrencyEconomy}
      *       calls the currency overload of {@code deposit}, {@code withdraw} or
-     *       {@code transfer}; a {@code SET} in another currency completes with
-     *       {@code Unsupported("currency")};</li>
+     *       {@code transfer}. No legacy method sets a balance in another
+     *       currency, so a {@code SET} in another currency completes with
+     *       {@code Unsupported("set in a non-default currency")}, which is not one
+     *       of the fixed feature strings;</li>
      *   <li>a request in another currency on any other provider completes with
      *       {@code Unsupported("currency")}.</li>
      * </ul>
@@ -386,7 +398,7 @@ public interface Economy extends Capable {
             case DEPOSIT -> multi.deposit(account, amount, currency);
             case WITHDRAW -> multi.withdraw(account, amount, currency);
             case TRANSFER -> multi.transfer(account, counterparty, amount, currency);
-            case SET -> unsupported("currency");
+            case SET -> unsupported("set in a non-default currency");
         };
     }
 

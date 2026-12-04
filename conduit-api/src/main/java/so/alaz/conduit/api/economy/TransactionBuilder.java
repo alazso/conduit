@@ -61,7 +61,9 @@ public interface TransactionBuilder {
     @NotNull TransactionBuilder set(@NotNull UUID uuid, @NotNull BigDecimal amount);
 
     /**
-     * Configure an atomic transfer.
+     * Configure a transfer. It is atomic only on a provider that declares
+     * {@link so.alaz.conduit.api.capability.Capability#ECONOMY_ATOMIC_TRANSFER};
+     * see {@link Economy#transfer(UUID, UUID, BigDecimal)}.
      *
      * @param from   the source account
      * @param to     the destination account
@@ -122,7 +124,8 @@ public interface TransactionBuilder {
      *
      * @return a future completing with the economy result
      * @throws IllegalStateException    if no operation was configured
-     * @throws IllegalArgumentException if the request violates an invariant of
+     * @throws IllegalArgumentException if the amount is null, the request
+     *                                  violates an invariant of
      *                                  {@link MutationRequest}, or the bound
      *                                  economy refuses its amount
      */

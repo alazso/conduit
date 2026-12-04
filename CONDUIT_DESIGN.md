@@ -782,7 +782,7 @@ public record MutationRequest(
 1. **One canonical request.** Every money mutation is one `MutationRequest`. A self-transfer cannot be constructed. Scale and range are not checked by the constructor, because they depend on the provider's currency (pipeline step 5).
 2. **Default `execute`.** The default implementation of `Economy.execute` serves providers written against the classic mutation methods (both first-party bridges). It routes a request to the classic method that can carry it and never silently drops `currency` or `operationId`:
    - default currency, no `operationId`: `deposit`, `withdraw`, `set` or `transfer` on `Economy`, with the `reason` overload where one exists (`set` has no reason parameter);
-   - another currency on a `MultiCurrencyEconomy`: the currency overloads for DEPOSIT, WITHDRAW and TRANSFER; SET in a non-default currency has no classic route and answers `Unsupported("currency")`;
+   - another currency on a `MultiCurrencyEconomy`: the currency overloads for DEPOSIT, WITHDRAW and TRANSFER; SET in a non-default currency has no classic route and answers `Unsupported` with a feature string that is not one of the fixed strings;
    - another currency on a provider that is not a `MultiCurrencyEconomy`: `Unsupported("currency")`;
    - `operationId` present: `Unsupported("idempotency")`. The default never routes to the `*Idempotent` methods.
 

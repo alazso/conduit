@@ -134,9 +134,6 @@ public final class DispatchInvocationHandler implements InvocationHandler {
                 default -> invokeOnDispatcher(method, args);
             };
         }
-        // Bind the fluent builder to the proxy (honest interface set) rather than
-        // to the dispatcher (which implements every interface), so the builder's
-        // currency()/idempotencyKey() capability guards reflect the real provider.
         if (method.getParameterCount() == 0 && method.getName().equals("transaction")) {
             return TransactionBuilder.forEconomy((Economy) proxy);
         }

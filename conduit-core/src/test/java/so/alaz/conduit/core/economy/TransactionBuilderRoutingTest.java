@@ -175,6 +175,18 @@ class TransactionBuilderRoutingTest {
     }
 
     @Test
+    void null_amount_throws_IAE_at_execute_as_on_a_legacy_route() {
+        assertThatThrownBy(() -> recorded.transaction().deposit(alice, null).execute())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> recorded.transaction().set(alice, null).execute())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> recorded.transaction().transfer(alice, bob, null).execute())
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(recording.requests()).isEmpty();
+    }
+
+    @Test
     void transfer_through_builder_succeeds() {
         EconomyResult result = economy.transaction()
                 .transfer(alice, bob, new BigDecimal("20.00"))

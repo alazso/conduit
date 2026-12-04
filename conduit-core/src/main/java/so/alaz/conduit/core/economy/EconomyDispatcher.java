@@ -113,7 +113,10 @@ import java.util.logging.Logger;
  * entry has none; ids, amounts and balances are the provider's. A failed
  * publication is logged and never changes the result.
  *
- * <p>{@link #bankDeposit} and {@link #bankWithdraw} carry no request. A retired
+ * <p>{@link #bankDeposit} and {@link #bankWithdraw} carry no request. Metadata
+ * bound through {@link TransactionContext} that holds the reserved key
+ * {@link Transaction#NATIVE_TYPE_KEY} throws {@link IllegalArgumentException},
+ * as it does in a request. A retired
  * handle answers {@code Rejected(provider_retired)}; the amount is validated
  * against the provider's default currency; the interceptors run with one context
  * whose target is the depositor or withdrawer and whose request is null; the
@@ -649,13 +652,17 @@ public final class EconomyDispatcher implements
             UUID target, @Nullable BigDecimal requested, TransactionType type,
             Function<BigDecimal, CompletableFuture<EconomyResult>> op) {
 
+        Map<String, String> metadata = TransactionContext.currentMetadata();
+        if (metadata.containsKey(Transaction.NATIVE_TYPE_KEY)) {
+            throw new IllegalArgumentException(
+                    "metadata key " + Transaction.NATIVE_TYPE_KEY + " is reserved for provider entries");
+        }
         if (retired) {
             return retiredResult();
         }
         Currency currency = delegate.defaultCurrency();
         BigDecimal amount = AmountValidator.validateMagnitude(requested, currency);
         CallerToken caller = CallerToken.current();
-        Map<String, String> metadata = TransactionContext.currentMetadata();
 
         if (!interceptors.preAuthorize(new InterceptContext(target, amount, type, currency, caller, null))) {
             return vetoed();

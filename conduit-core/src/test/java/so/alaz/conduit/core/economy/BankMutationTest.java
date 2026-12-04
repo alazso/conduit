@@ -12,6 +12,7 @@ import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
+import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
@@ -205,6 +206,24 @@ class BankMutationTest {
             assertThat(event.getTransaction().id()).isEqualTo(((EconomyResult.Success) result).transaction().id());
         });
         assertThat(((EconomyResult.Success) result).transaction().metadata()).isEmpty();
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void bank_metadata_with_the_reserved_native_type_key_throws_before_any_interceptor() {
+        Map<String, String> labelled = Map.of(Transaction.NATIVE_TYPE_KEY, "EXCHANGE_OUT");
+
+        assertThatThrownBy(() -> TransactionContext.supplyWith(labelled,
+                () -> dispatcher.bankDeposit("vault", ALICE, FIFTY)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(Transaction.NATIVE_TYPE_KEY);
+        assertThatThrownBy(() -> TransactionContext.supplyWith(labelled,
+                () -> dispatcher.bankWithdraw("vault", ALICE, FIFTY)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(contexts).isEmpty();
+        assertThat(backing.getBankBalance("vault").join().amount()).isEqualByComparingTo("0");
+        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
     }
 
     @Test

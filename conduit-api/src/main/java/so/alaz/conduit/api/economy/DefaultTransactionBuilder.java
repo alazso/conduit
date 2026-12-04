@@ -97,6 +97,9 @@ final class DefaultTransactionBuilder implements TransactionBuilder {
             throw new IllegalStateException(
                     "No operation configured on TransactionBuilder; call withdraw/deposit/set/transfer first");
         }
+        if (amount == null) {
+            throw new IllegalArgumentException("Amount cannot be null");
+        }
         return economy.execute(new MutationRequest(kind, primary, destination, amount,
                 currency != null ? currency : economy.defaultCurrency(), operationId, actor, reason, metadata,
                 CallerToken.current()));

@@ -167,11 +167,15 @@ public final class Conduit {
      * <p><strong>No provider:</strong> returns a completed future carrying
      * {@link EconomyResult.ProviderError} (soft), so {@code thenAccept} still runs.
      *
-     * <p><strong>Validation:</strong> a {@code null}, negative, zero, or
-     * scale-overflowing {@code amount} throws {@link IllegalArgumentException}
-     * <em>synchronously</em> at this call — before the future exists, exactly as
-     * {@link Economy#deposit(UUID, BigDecimal, String)} does. It is not delivered
-     * via {@code exceptionally}.
+     * <p><strong>Validation:</strong> exactly as on
+     * {@link Economy#deposit(UUID, BigDecimal, String)}. A {@code null},
+     * negative, or zero {@code amount} throws {@link IllegalArgumentException}
+     * <em>synchronously</em> at this call, before the future exists, and is not
+     * delivered via {@code exceptionally}. An amount above the ceiling or with
+     * more decimal places than the provider's currency throws the same way,
+     * unless the provider has left the registry since it was resolved, which
+     * answers {@code Rejected(provider_retired)}; see the amount semantics of
+     * {@link Economy}.
      *
      * @param account the account to credit
      * @param amount  the positive magnitude to deposit

@@ -165,13 +165,13 @@ class EconomyDefaultExecuteTest {
     }
 
     @Test
-    void set_in_a_non_default_currency_is_Unsupported() {
+    void set_in_a_non_default_currency_is_Unsupported_without_a_fixed_feature_string() {
         Recorder recorder = new Recorder();
 
         EconomyResult result = run(recorder.provider(MultiCurrencyEconomy.class),
                 request(Kind.SET, GEMS, null, null, null));
 
-        assertThat(result).isEqualTo(new EconomyResult.Unsupported("currency"));
+        assertThat(result).isEqualTo(new EconomyResult.Unsupported("set in a non-default currency"));
         assertThat(recorder.calls).isEmpty();
     }
 

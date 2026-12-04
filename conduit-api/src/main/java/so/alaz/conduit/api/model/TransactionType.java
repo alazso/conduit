@@ -11,9 +11,9 @@ public enum TransactionType {
     DEPOSIT,
     /** Funds debited from an account. */
     WITHDRAWAL,
-    /** Credit side of an atomic transfer. */
+    /** Credit side of a transfer. */
     TRANSFER_IN,
-    /** Debit side of an atomic transfer. */
+    /** Debit side of a transfer. */
     TRANSFER_OUT,
     /** Funds credited to a shared bank account. */
     BANK_DEPOSIT,
