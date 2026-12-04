@@ -45,9 +45,18 @@ class InterceptorBusTest {
     void unregisterAll_removes_every_interceptor_of_the_plugin() {
         Plugin other = TestPlugins.named("Other");
         List<String> consulted = new ArrayList<>();
-        bus.register(ctx -> { consulted.add("first"); return true; }, plugin, ServicePriority.High);
-        bus.register(ctx -> { consulted.add("second"); return false; }, plugin, ServicePriority.Low);
-        bus.register(ctx -> { consulted.add("other"); return true; }, other, ServicePriority.Normal);
+        bus.register(ctx -> {
+            consulted.add("first");
+            return true;
+        }, plugin, ServicePriority.High);
+        bus.register(ctx -> {
+            consulted.add("second");
+            return false;
+        }, plugin, ServicePriority.Low);
+        bus.register(ctx -> {
+            consulted.add("other");
+            return true;
+        }, other, ServicePriority.Normal);
 
         bus.unregisterAll(plugin);
 
@@ -70,8 +79,14 @@ class InterceptorBusTest {
     @Test
     void runs_highest_priority_first_and_short_circuits_on_veto() {
         List<String> order = new ArrayList<>();
-        bus.register(ctx -> { order.add("low"); return true; }, plugin, ServicePriority.Low);
-        bus.register(ctx -> { order.add("high"); return false; }, plugin, ServicePriority.Highest);
+        bus.register(ctx -> {
+            order.add("low");
+            return true;
+        }, plugin, ServicePriority.Low);
+        bus.register(ctx -> {
+            order.add("high");
+            return false;
+        }, plugin, ServicePriority.Highest);
 
         boolean allowed = bus.preAuthorize(context());
 
@@ -97,7 +112,10 @@ class InterceptorBusTest {
         IllegalStateException failure = new IllegalStateException("policy store offline");
         List<String> order = new ArrayList<>();
         logged.register(ctx -> { throw failure; }, TestPlugins.named("PolicyGuard"), ServicePriority.High);
-        logged.register(ctx -> { order.add("later"); return true; }, plugin, ServicePriority.Low);
+        logged.register(ctx -> {
+            order.add("later");
+            return true;
+        }, plugin, ServicePriority.Low);
 
         boolean allowed = logged.preAuthorize(context());
 

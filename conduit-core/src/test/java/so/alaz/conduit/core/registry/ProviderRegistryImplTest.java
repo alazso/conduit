@@ -287,7 +287,9 @@ class ProviderRegistryImplTest {
     void throwing_event_publisher_does_not_fail_register() {
         LogCapture log = new LogCapture();
         IllegalStateException failure = new IllegalStateException("publisher failed");
-        ProviderRegistryImpl isolated = new ProviderRegistryImpl(event -> { throw failure; }, new InterceptorBus(), log.logger());
+        ProviderRegistryImpl isolated = new ProviderRegistryImpl(event -> {
+            throw failure;
+        }, new InterceptorBus(), log.logger());
         List<Base> seen = new ArrayList<>();
         isolated.whenProviderAvailable(Base.class, seen::add);
         BaseProvider provider = new BaseProvider();
