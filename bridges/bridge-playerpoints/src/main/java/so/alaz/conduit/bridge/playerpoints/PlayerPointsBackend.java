@@ -59,8 +59,9 @@ public interface PlayerPointsBackend {
     boolean set(@NotNull UUID uuid, int points);
 
     /**
-     * Atomically transfer points between accounts (PlayerPoints rolls back the
-     * debit if the credit fails).
+     * Transfer points between accounts. PlayerPoints refunds the debit when the
+     * credit fails; the transfer is not atomic across both accounts, and the
+     * refund can fail too.
      *
      * @param from   source account
      * @param to     destination account

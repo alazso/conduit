@@ -19,23 +19,25 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * Money-integrity tests for the EssentialsX bridge: transfer atomicity under a
- * failing credit, account guards, and concurrent read-modify-write safety.
+ * Money-integrity tests for the EssentialsX bridge: transfer compensation under
+ * a failing credit, transfer and set entries, account guards, and concurrent
+ * read-modify-write safety.
  */
 class EssentialsXEconomyIntegrityTest {
 
     private static final BigDecimal TEN = new BigDecimal("10.00");
 
     @Test
-    void transfer_rolls_back_debit_when_credit_fails() {
+    void restored_failure_is_ProviderError() {
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
-        // Backend that fails the credit leg (writes to `to`).
+        // Backend that refuses the credit leg (writes to `to`) before writing.
         FakeEssentialsBackend backend = new FakeEssentialsBackend() {
             @Override
             public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
@@ -52,8 +54,135 @@ class EssentialsXEconomyIntegrityTest {
         Economy economy = new EssentialsXEconomy(backend, Runnable::run);
         EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00")).join();
 
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
+                error -> assertThat(error.message()).contains("written back"));
+        assertThat(backend.balance(from)).isEqualByComparingTo("100.00");
+        assertThat(backend.balance(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void double_failure_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        AtomicInteger sourceWrites = new AtomicInteger();
+        // Backend that refuses the credit, then fails to write the debit back.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                if (uuid.equals(to)) {
+                    throw new EssentialsBackendException("simulated credit failure", null);
+                }
+                if (uuid.equals(from) && sourceWrites.incrementAndGet() > 2) {
+                    throw new EssentialsWriteFailedException("simulated restore failure", null);
+                }
+                super.setBalance(uuid, balance);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.message()).contains("may be short by 40.00");
+            assertThat(unknown.cause()).hasMessage("simulated credit failure");
+            assertThat(unknown.cause().getSuppressed()).singleElement()
+                    .isInstanceOf(EssentialsWriteFailedException.class);
+        });
+        assertThat(backend.balance(from)).isEqualByComparingTo("60.00");
+        assertThat(backend.balance(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void credit_that_may_have_been_applied_is_Indeterminate_and_keeps_the_debit() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // Backend that applies the credit and then fails it.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                super.setBalance(uuid, balance);
+                if (uuid.equals(to)) {
+                    throw new EssentialsWriteFailedException("simulated failure after the write", null);
+                }
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                unknown -> assertThat(unknown.message()).contains("was kept"));
+        assertThat(backend.balance(from)).isEqualByComparingTo("60.00");
+        assertThat(backend.balance(to)).isEqualByComparingTo("40.00");
+    }
+
+    @Test
+    void failed_credit_write_that_left_the_recipient_unchanged_is_written_back() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // Backend that fails the credit with a may-have-written failure but writes nothing.
+        FakeEssentialsBackend backend = new FakeEssentialsBackend() {
+            @Override
+            public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
+                if (uuid.equals(to)) {
+                    throw new EssentialsWriteFailedException("simulated failure before the write", null);
+                }
+                super.setBalance(uuid, balance);
+            }
+        };
+        backend.join(from);
+        backend.setBalance(from, new BigDecimal("100.00"));
+        backend.join(to);
+
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00")).join();
+
         assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
         assertThat(backend.balance(from)).isEqualByComparingTo("100.00");
+        assertThat(backend.balance(to)).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void transfer_supplies_both_entries() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakeEssentialsBackend backend = funded(from, "100.00");
+        backend.join(to);
+        backend.setBalance(to, new BigDecimal("5.00"));
+        Economy economy = new EssentialsXEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40.00"), "rent").join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.account()).isEqualTo(from);
+            assertThat(success.newBalance()).isEqualByComparingTo("60.00");
+            assertThat(success.transaction()).isEqualTo(success.entries().get(0));
+            assertThat(success.entries()).satisfiesExactly(
+                    out -> {
+                        assertThat(out.type()).isEqualTo(TransactionType.TRANSFER_OUT);
+                        assertThat(out.target()).isEqualTo(from);
+                        assertThat(out.amount()).isEqualByComparingTo("40.00");
+                        assertThat(out.balanceBefore()).isEqualByComparingTo("100.00");
+                        assertThat(out.balanceAfter()).isEqualByComparingTo("60.00");
+                        assertThat(out.reason()).isEqualTo("rent");
+                    },
+                    in -> {
+                        assertThat(in.type()).isEqualTo(TransactionType.TRANSFER_IN);
+                        assertThat(in.target()).isEqualTo(to);
+                        assertThat(in.amount()).isEqualByComparingTo("40.00");
+                        assertThat(in.balanceBefore()).isEqualByComparingTo("5.00");
+                        assertThat(in.balanceAfter()).isEqualByComparingTo("45.00");
+                        assertThat(in.reason()).isEqualTo("rent");
+                    });
+        });
+        assertThat(backend.balance(to)).isEqualByComparingTo("45.00");
     }
 
     @Test

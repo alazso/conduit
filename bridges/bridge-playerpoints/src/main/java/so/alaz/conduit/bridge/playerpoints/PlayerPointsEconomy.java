@@ -15,6 +15,7 @@ import so.alaz.conduit.api.result.EconomyResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -39,9 +40,22 @@ import java.util.function.Supplier;
  * supplied {@link Executor} (an async worker in production). Balance reads and
  * writes are a check-then-act pair serialized per account via {@link AccountLocks}
  * so concurrent operations cannot overdraw; transfers use PlayerPoints' native
- * atomic {@code pay} and lock both endpoints. Deposits, withdrawals, and transfers
+ * {@code pay} and lock both endpoints. Deposits, withdrawals, and transfers
  * route through the native {@code give}/{@code take}/{@code pay} calls so other
- * plugins listening for PlayerPoints change events still observe them.
+ * plugins listening for PlayerPoints change events still observe them. The
+ * locks order calls of the bridge only: PlayerPoints commands and other plugins
+ * change points without them.
+ *
+ * <p>A transfer is not atomic across both accounts: PlayerPoints compensates a
+ * failed credit itself, and that compensation can fail too. The bridge reads
+ * both balances before {@code pay}. When {@code pay} answers {@code false} it
+ * reads both again: both unchanged is {@link EconomyResult.ProviderError},
+ * anything else is {@link EconomyResult.Indeterminate}. A {@code pay} that
+ * throws is {@code Indeterminate}. A completed transfer returns the
+ * {@code TRANSFER_OUT} entry, and the {@code TRANSFER_IN} entry too when the
+ * recipient's balance read after {@code pay} is its balance read before plus
+ * the amount; otherwise a change made outside the bridge landed in between and
+ * the bridge cannot state the recipient side.
  *
  * <p>Account existence follows the backend: with the live PlayerPoints API every
  * account exists implicitly (see {@link PlayerPointsBackendImpl}), so operations
@@ -55,8 +69,9 @@ import java.util.function.Supplier;
  * {@code playerpoints:set_refused}. An amount that does not fit in an
  * {@code int} is {@code Rejected} with {@code playerpoints:out_of_range}
  * before PlayerPoints is called. A deposit, withdrawal or set that throws may
- * have been applied and resolves to {@link EconomyResult.Indeterminate}. An exception thrown by a
- * backend balance read completes the future exceptionally. The live
+ * have been applied and resolves to {@link EconomyResult.Indeterminate}. An
+ * exception thrown by a backend balance read completes the future
+ * exceptionally. The live
  * PlayerPoints API reports a failed database read as {@code 0} instead of
  * throwing (see {@link PlayerPointsBackendImpl}).
  *
@@ -277,20 +292,47 @@ public final class PlayerPointsEconomy implements Economy {
             if (fromBefore.compareTo(amount) < 0) {
                 return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
             }
-            // pay() is atomic in PlayerPoints (it rolls back the debit if the
-            // credit fails), so a thrown or false result leaves balances untouched.
+            BigDecimal toBefore = balanceOf(to);
+            String transfer = "transfer of " + amount.toPlainString() + " from " + from + " to " + to;
+            // pay() is compensated by PlayerPoints, not atomic across both accounts.
+            boolean paid;
             try {
-                if (!backend.pay(from, to, points)) {
-                    return new EconomyResult.ProviderError(
-                            "PlayerPoints rejected the transfer from " + from + " to " + to, null);
-                }
+                paid = backend.pay(from, to, points);
             } catch (RuntimeException failure) {
-                return new EconomyResult.ProviderError(
-                        "PlayerPoints transfer from " + from + " to " + to + " failed", failure);
+                return mayHaveApplied(transfer, failure);
+            }
+            if (!paid) {
+                return refusedPay(transfer, from, to, fromBefore, toBefore);
             }
             BigDecimal fromAfter = balanceOf(from);
-            return success(from, fromAfter, txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason));
+            BigDecimal toAfter = balanceOf(to);
+            Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason);
+            if (toAfter.compareTo(toBefore.add(amount)) != 0) {
+                return success(from, fromAfter, out);
+            }
+            Transaction in = txn(TransactionType.TRANSFER_IN, to, amount, toBefore, toAfter, reason);
+            return new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false);
         }));
+    }
+
+    private EconomyResult refusedPay(String transfer, UUID from, UUID to, BigDecimal fromBefore, BigDecimal toBefore) {
+        BigDecimal fromNow;
+        BigDecimal toNow;
+        try {
+            fromNow = balanceOf(from);
+            toNow = balanceOf(to);
+        } catch (RuntimeException readFailure) {
+            return new EconomyResult.Indeterminate(null, "PlayerPoints refused the " + transfer
+                    + " and the balances could not be read back: " + readFailure.getMessage(), readFailure);
+        }
+        if (fromNow.compareTo(fromBefore) == 0 && toNow.compareTo(toBefore) == 0) {
+            return new EconomyResult.ProviderError("PlayerPoints refused the " + transfer
+                    + "; both balances are unchanged", null);
+        }
+        return new EconomyResult.Indeterminate(null, "PlayerPoints refused the " + transfer
+                + " but a balance changed: " + from + " " + fromBefore.toPlainString() + " to "
+                + fromNow.toPlainString() + ", " + to + " " + toBefore.toPlainString() + " to "
+                + toNow.toPlainString(), null);
     }
 
     private BigDecimal balanceOf(UUID uuid) {

@@ -15,6 +15,7 @@ import so.alaz.conduit.api.result.EconomyResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -39,9 +40,8 @@ import java.util.function.Supplier;
  * change made there never interleave and neither overwrites the other. A change
  * another plugin makes on a different thread is not serialised by EssentialsX
  * itself and can still race with any writer. Changes of the bridge are also
- * serialised per account via {@link AccountLocks}; transfers lock both
- * endpoints and roll back the debit if the credit fails, so a partial failure
- * cannot destroy money. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
+ * serialised per account via {@link AccountLocks}; a transfer locks both
+ * endpoints. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
  * honoured for offline players that already have an EssentialsX account;
  * operations targeting a never-seen UUID resolve to
  * {@link EconomyResult.AccountNotFound} rather than throwing. The bridge never
@@ -60,6 +60,16 @@ import java.util.function.Supplier;
  * the host fails after it may have applied it is
  * {@link EconomyResult.Indeterminate}. A failed balance read completes the
  * future exceptionally.
+ *
+ * <p>A transfer is compensated, not atomic: the bridge writes the debit, then
+ * the credit, and writes the debit back when the credit fails without having
+ * been written. A transfer whose debit was written back is
+ * {@link EconomyResult.ProviderError}. A transfer whose credit may have been
+ * written, or whose debit could not be written back, is
+ * {@link EconomyResult.Indeterminate}, and the bridge then leaves the balances
+ * as they are. A completed transfer returns the {@code TRANSFER_OUT} and the
+ * {@code TRANSFER_IN} entry, with the balances read and written under the locks
+ * of both accounts.
  *
  * <p>EssentialsX creates an account when a player first joins and has no call
  * to create, delete or name one, so {@link #createAccount(UUID)},
@@ -306,22 +316,56 @@ public final class EssentialsXEconomy implements Economy {
             try {
                 backend.setBalance(to, toAfter);
             } catch (RuntimeException creditFailure) {
-                // The debit is already written at this point.
-                try {
-                    backend.setBalance(from, fromBefore);
-                } catch (RuntimeException rollbackFailure) {
-                    creditFailure.addSuppressed(rollbackFailure);
-                    return new EconomyResult.ProviderError(
-                            "Transfer credit to " + to + " failed and rolling back the debit from " + from
-                                    + " also failed; " + from + " may be short by " + amount
-                                    + ": " + creditFailure.getMessage(), creditFailure);
-                }
-                return new EconomyResult.ProviderError(
-                        "Transfer credit to " + to + " failed; the debit from " + from + " was rolled back: "
-                                + creditFailure.getMessage(), creditFailure);
+                return compensate(from, to, amount, fromBefore, toBefore, creditFailure);
             }
-            return success(from, fromAfter, txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason));
+            Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter, reason);
+            Transaction in = txn(TransactionType.TRANSFER_IN, to, amount, toBefore, toAfter, reason);
+            return new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false);
         }));
+    }
+
+    /**
+     * Answers a transfer whose debit is written and whose credit failed. The
+     * debit is written back only when the credit was certainly not written: the
+     * credit failed before writing, or a read of the recipient shows its balance
+     * from before the transfer.
+     */
+    private EconomyResult compensate(UUID from, UUID to, BigDecimal amount, BigDecimal fromBefore,
+                                     BigDecimal toBefore, RuntimeException creditFailure) {
+        String credit = "transfer credit to " + to;
+        if (!failedBeforeWriting(creditFailure)) {
+            BigDecimal toNow;
+            try {
+                toNow = backend.balance(to);
+            } catch (RuntimeException readFailure) {
+                creditFailure.addSuppressed(readFailure);
+                return kept(credit, from, amount, creditFailure);
+            }
+            if (toNow.compareTo(toBefore) != 0) {
+                return kept(credit, from, amount, creditFailure);
+            }
+        }
+        try {
+            backend.setBalance(from, fromBefore);
+        } catch (RuntimeException restoreFailure) {
+            creditFailure.addSuppressed(restoreFailure);
+            return new EconomyResult.Indeterminate(null, "EssentialsX failed the " + credit
+                    + " and writing back the debit from " + from + " failed too; " + from
+                    + " may be short by " + amount + ": " + creditFailure.getMessage(), creditFailure);
+        }
+        return new EconomyResult.ProviderError("EssentialsX failed the " + credit + "; the debit from " + from
+                + " was written back: " + creditFailure.getMessage(), creditFailure);
+    }
+
+    private static EconomyResult kept(String credit, UUID from, BigDecimal amount, RuntimeException creditFailure) {
+        return new EconomyResult.Indeterminate(null, "EssentialsX failed the " + credit
+                + " and may have applied it; the debit of " + amount + " from " + from + " was kept: "
+                + creditFailure.getMessage(), creditFailure);
+    }
+
+    // A plain EssentialsBackendException and its refusal subclasses are thrown before anything is written.
+    private static boolean failedBeforeWriting(RuntimeException failure) {
+        return failure instanceof EssentialsBackendException && !(failure instanceof EssentialsWriteFailedException);
     }
 
     /**

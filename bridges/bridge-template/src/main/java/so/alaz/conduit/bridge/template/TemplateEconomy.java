@@ -15,6 +15,7 @@ import so.alaz.conduit.api.result.EconomyResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -181,9 +182,13 @@ public final class TemplateEconomy implements Economy {
             return done(new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
         }
         BigDecimal fromAfter = fromBefore.subtract(amount);
+        BigDecimal toBefore = balances.getOrDefault(to, BigDecimal.ZERO);
+        BigDecimal toAfter = toBefore.add(amount);
         balances.put(from, fromAfter);
-        balances.put(to, balances.getOrDefault(to, BigDecimal.ZERO).add(amount));
-        return done(success(from, fromAfter, txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter)));
+        balances.put(to, toAfter);
+        Transaction out = txn(TransactionType.TRANSFER_OUT, from, amount, fromBefore, fromAfter);
+        Transaction in = txn(TransactionType.TRANSFER_IN, to, amount, toBefore, toAfter);
+        return done(new EconomyResult.Success(from, currency, fromAfter, out, List.of(out, in), null, false));
     }
 
     @Override

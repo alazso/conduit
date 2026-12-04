@@ -24,33 +24,157 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Money-integrity tests for the PlayerPoints bridge: transfer atomicity when the
- * native {@code pay} fails, account guards, and concurrent read-modify-write
- * safety.
+ * Money-integrity tests for the PlayerPoints bridge: transfer outcomes when the
+ * native {@code pay} fails, transfer and set entries, account guards, and
+ * concurrent read-modify-write safety.
  */
 class PlayerPointsEconomyIntegrityTest {
 
     private static final BigDecimal TEN = new BigDecimal("10");
 
     @Test
-    void transfer_does_not_destroy_points_when_pay_fails() {
+    void pay_throwing_is_Indeterminate() {
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
-        // Backend whose native pay fails atomically (no balances moved).
         FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
             @Override
             public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
                 throw new PlayerPointsBackendException("simulated transfer failure", null);
             }
         };
-        backend.set(from, 100);
+        backend.give(from, 100);
 
         Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
         EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
 
-        assertThat(result).isInstanceOf(EconomyResult.ProviderError.class);
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.cause()).isInstanceOf(PlayerPointsBackendException.class);
+        });
+    }
+
+    @Test
+    void pay_false_with_both_unchanged_is_ProviderError() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        backend.give(from, 100);
+        backend.give(to, 5);
+        backend.vetoChanges();
+
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
+                error -> assertThat(error.message()).contains("unchanged"));
         assertThat(backend.look(from)).isEqualTo(100);
-        assertThat(backend.look(to)).isZero();
+        assertThat(backend.look(to)).isEqualTo(5);
+    }
+
+    @Test
+    void pay_false_with_a_changed_balance_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // PlayerPoints debited the source, the credit failed and its refund failed too.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                take(source, amount);
+                return false;
+            }
+        };
+        backend.give(from, 100);
+
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.message()).contains("100 to 60");
+        });
+    }
+
+    @Test
+    void pay_false_with_a_failed_read_back_is_Indeterminate() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                failReads();
+                return false;
+            }
+        };
+        backend.give(from, 100);
+
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class,
+                unknown -> assertThat(unknown.cause()).isInstanceOf(PlayerPointsBackendException.class));
+    }
+
+    @Test
+    void transfer_supplies_both_entries() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        backend.give(from, 100);
+        backend.give(to, 5);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40"), "trade").join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.newBalance()).isEqualByComparingTo("60");
+            assertThat(success.transaction()).isEqualTo(success.entries().get(0));
+            assertThat(success.entries()).satisfiesExactly(
+                    out -> {
+                        assertThat(out.type()).isEqualTo(TransactionType.TRANSFER_OUT);
+                        assertThat(out.target()).isEqualTo(from);
+                        assertThat(out.balanceBefore()).isEqualByComparingTo("100");
+                        assertThat(out.balanceAfter()).isEqualByComparingTo("60");
+                        assertThat(out.reason()).isEqualTo("trade");
+                    },
+                    in -> {
+                        assertThat(in.type()).isEqualTo(TransactionType.TRANSFER_IN);
+                        assertThat(in.target()).isEqualTo(to);
+                        assertThat(in.amount()).isEqualByComparingTo("40");
+                        assertThat(in.balanceBefore()).isEqualByComparingTo("5");
+                        assertThat(in.balanceAfter()).isEqualByComparingTo("45");
+                        assertThat(in.reason()).isEqualTo("trade");
+                    });
+        });
+    }
+
+    @Test
+    void source_only_entry_when_recipient_cannot_be_stated() {
+        UUID from = UUID.randomUUID();
+        UUID to = UUID.randomUUID();
+        // A change made outside the bridge credits the recipient while pay runs.
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean pay(@NotNull UUID source, @NotNull UUID target, int amount) {
+                boolean paid = super.pay(source, target, amount);
+                give(target, 7);
+                return paid;
+            }
+        };
+        backend.give(from, 100);
+        List<Event> events = new CopyOnWriteArrayList<>();
+        Economy economy = new EconomyDispatcher(new PlayerPointsEconomy(backend, Runnable::run),
+                new InterceptorBus(), events::add);
+
+        EconomyResult result = economy.transfer(from, to, new BigDecimal("40")).join();
+
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class, success -> {
+            assertThat(success.newBalance()).isEqualByComparingTo("60");
+            assertThat(success.entries()).singleElement()
+                    .satisfies(out -> assertThat(out.type()).isEqualTo(TransactionType.TRANSFER_OUT));
+        });
+        assertThat(events).singleElement().isInstanceOfSatisfying(EconomyTransactionEvent.class,
+                event -> assertThat(event.getTransaction().type()).isEqualTo(TransactionType.TRANSFER_OUT));
+        assertThat(backend.look(to)).isEqualTo(47);
     }
 
     @Test
