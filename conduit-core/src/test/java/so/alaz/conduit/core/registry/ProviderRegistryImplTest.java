@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.caller.CallerToken;
+import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.event.ActiveProviderChangeEvent;
 import so.alaz.conduit.api.event.ProviderRegisterEvent;
 import so.alaz.conduit.api.event.ProviderUnregisterEvent;
@@ -14,6 +15,7 @@ import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.LogCapture;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.TestPlugins;
+import so.alaz.conduit.testing.MockEconomy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -145,29 +147,44 @@ class ProviderRegistryImplTest {
 
     @Test
     void register_fires_register_and_active_change_events() {
-        BaseProvider provider = new BaseProvider();
-        registry.register(Base.class, provider, plugin, ServicePriority.Normal);
+        MockEconomy provider = MockEconomy.builder().name("Only").build();
+        registry.register(provider, plugin, ServicePriority.Normal);
 
         assertThat(events.ofType(ProviderRegisterEvent.class)).hasSize(1);
         List<ActiveProviderChangeEvent> changes = events.ofType(ActiveProviderChangeEvent.class);
         assertThat(changes).hasSize(1);
         assertThat(changes.get(0).getPreviousProvider()).isNull();
-        assertThat(changes.get(0).getNewProvider()).isSameAs(provider);
+        assertThat(changes.get(0).getNewProvider()).isSameAs(registry.requireProvider(Economy.class));
     }
 
     @Test
     void higher_priority_registration_fires_active_change_with_previous() {
-        BaseProvider normal = new BaseProvider();
-        BaseProvider high = new BaseProvider();
-        registry.register(Base.class, normal, plugin, ServicePriority.Normal);
+        MockEconomy normal = MockEconomy.builder().name("Normal").build();
+        MockEconomy high = MockEconomy.builder().name("High").build();
+        registry.register(normal, plugin, ServicePriority.Normal);
+        Economy normalHandle = registry.requireProvider(Economy.class);
         events.clear();
 
-        registry.register(Base.class, high, plugin, ServicePriority.High);
+        registry.register(high, plugin, ServicePriority.High);
 
         List<ActiveProviderChangeEvent> changes = events.ofType(ActiveProviderChangeEvent.class);
         assertThat(changes).hasSize(1);
-        assertThat(changes.get(0).getPreviousProvider()).isSameAs(normal);
-        assertThat(changes.get(0).getNewProvider()).isSameAs(high);
+        assertThat(changes.get(0).getPreviousProvider()).isSameAs(normalHandle);
+        assertThat(changes.get(0).getNewProvider()).isSameAs(registry.requireProvider(Economy.class));
+    }
+
+    @Test
+    void generic_registration_fires_no_active_change_event() {
+        BaseProvider normal = new BaseProvider();
+        BaseProvider high = new BaseProvider();
+
+        registry.register(Base.class, normal, plugin, ServicePriority.Normal);
+        registry.register(Base.class, high, plugin, ServicePriority.High);
+        registry.unregister(Base.class, high);
+
+        assertThat(events.ofType(ProviderRegisterEvent.class)).hasSize(2);
+        assertThat(events.ofType(ProviderUnregisterEvent.class)).hasSize(1);
+        assertThat(events.ofType(ActiveProviderChangeEvent.class)).isEmpty();
     }
 
     @Test
@@ -231,7 +248,7 @@ class ProviderRegistryImplTest {
         assertThat(seen).containsExactly(provider);
         assertThat(isolated.getProvider(Base.class)).isEmpty();
         assertThat(log.records())
-                .hasSize(3)
+                .hasSize(2)
                 .allSatisfy(record -> assertThat(record.getThrown()).isSameAs(failure));
     }
 }

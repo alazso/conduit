@@ -6,7 +6,10 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 /**
- * Fired when a provider unregisters from a service.
+ * Fired when a provider unregisters from a service, including when the
+ * registry removes the providers of a disabled plugin. It carries the raw
+ * provider instance, not a registry handle; an economy provider is reported
+ * under the service type {@code Economy}.
  *
  * @param <T> the service type
  */
@@ -35,7 +38,7 @@ public class ProviderUnregisterEvent<T> extends Event {
     }
 
     /**
-     * @return the provider instance
+     * @return the raw provider instance
      */
     public @NotNull T getProvider() {
         return provider;

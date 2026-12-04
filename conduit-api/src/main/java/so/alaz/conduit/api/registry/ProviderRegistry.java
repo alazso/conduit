@@ -52,6 +52,10 @@ import java.util.function.Consumer;
  *       {@link so.alaz.conduit.api.exception.ProviderNotFoundException}. A call
  *       already handed to the provider completes with the provider's own
  *       outcome. A retired handle never switches to another backend.</li>
+ *   <li><b>Change notification.</b> An
+ *       {@link so.alaz.conduit.api.event.ActiveProviderChangeEvent} fires once
+ *       per change of the active backend, for {@code Economy.class} only, with
+ *       handles as payload, and also when the last provider leaves.</li>
  *   <li><b>Purge.</b> When a plugin is disabled, Conduit removes its providers,
  *       its interceptors and its caller token. A
  *       {@link #whenProviderAvailable} consumer has no owner and is not

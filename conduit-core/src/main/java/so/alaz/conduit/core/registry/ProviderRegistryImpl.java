@@ -27,8 +27,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,7 +43,9 @@ import java.util.logging.Logger;
  * id ({@link Economy#getName()}, compared ignoring case). Its handle is created
  * once, when it registers, and every economy lookup returns that handle. The
  * handle is retired when the provider is unregistered or its plugin is purged.
- * Any other provider keeps the hierarchy rules of the registered type.
+ * Every change of the active economy backend publishes one
+ * {@link ActiveProviderChangeEvent} carrying handles. Any other provider keeps
+ * the hierarchy rules of the registered type and publishes no change event.
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
@@ -82,7 +82,6 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final Set<Object> instances = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Class<?>, List<Consumer<?>>> pending = new HashMap<>();
     private final Map<Plugin, CallerToken> callers = new IdentityHashMap<>();
-    private final Set<Class<?>> trackedBases = new LinkedHashSet<>();
 
     private final EventPublisher events;
     private final InterceptorBus interceptors;
@@ -186,16 +185,13 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                         + "' is already registered; provider ids are compared ignoring case.");
             }
 
-            trackedBases.addAll(conduitBases(Economy.class));
-            Map<Class<?>, Object> before = snapshotActives();
+            Economy before = activeHandle();
 
             instances.add(provider);
             registrations.add(new Registration(Economy.class, provider, handle, id, plugin, priority, seq++));
 
-            Map<Class<?>, Object> after = snapshotActives();
-
             toPublish.add(new ProviderRegisterEvent<>(Economy.class, provider, priority, plugin));
-            collectActiveChanges(before, after, toPublish);
+            collectActiveChange(before, toPublish);
             collectPending(deferred);
         }
 
@@ -220,16 +216,10 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         synchronized (lock) {
             requireUnregistered(provider);
 
-            trackedBases.addAll(conduitBases(service));
-            Map<Class<?>, Object> before = snapshotActives();
-
             instances.add(provider);
             registrations.add(new Registration(service, provider, null, null, plugin, priority, seq++));
 
-            Map<Class<?>, Object> after = snapshotActives();
-
             toPublish.add(new ProviderRegisterEvent<>(service, provider, priority, plugin));
-            collectActiveChanges(before, after, toPublish);
             collectPending(deferred);
         }
 
@@ -267,11 +257,10 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
             if (found == null) {
                 return;
             }
-            Map<Class<?>, Object> before = snapshotActives();
+            Economy before = activeHandle();
             removeRegistration(found, toPublish);
-            Map<Class<?>, Object> after = snapshotActives();
 
-            collectActiveChanges(before, after, toPublish);
+            collectActiveChange(before, toPublish);
             collectPending(deferred);
         }
 
@@ -300,13 +289,12 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 }
             }
             if (!owned.isEmpty()) {
-                Map<Class<?>, Object> before = snapshotActives();
+                Economy before = activeHandle();
                 for (Registration r : owned) {
                     removeRegistration(r, toPublish);
                 }
-                Map<Class<?>, Object> after = snapshotActives();
 
-                collectActiveChanges(before, after, toPublish);
+                collectActiveChange(before, toPublish);
                 collectPending(deferred);
             }
         }
@@ -366,14 +354,24 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     /**
      * Force economy resolution to prefer the provider with this id, compared
      * ignoring case, regardless of priority. {@code null} restores automatic
-     * (priority-based) selection.
+     * (priority-based) selection. A change of the active backend publishes an
+     * {@link ActiveProviderChangeEvent}.
      *
      * @param name the provider id to prefer, or {@code null}
      */
     public void setEconomyProviderOverride(@Nullable String name) {
+        List<Event> toPublish = new ArrayList<>();
+        List<DeferredConsumer> deferred = new ArrayList<>();
+
         synchronized (lock) {
+            Economy before = activeHandle();
             this.economyProviderOverride = name;
+
+            collectActiveChange(before, toPublish);
+            collectPending(deferred);
         }
+
+        dispatch(toPublish, deferred);
     }
 
     // --- Internals ---
@@ -512,23 +510,19 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         return candidate.seq() < current.seq();
     }
 
-    private Map<Class<?>, Object> snapshotActives() {
-        Map<Class<?>, Object> snapshot = new LinkedHashMap<>();
-        for (Class<?> base : trackedBases) {
-            Registration active = activeRegistration(base);
-            snapshot.put(base, active == null ? null : active.provider());
-        }
-        return snapshot;
+    private @Nullable Economy activeHandle() {
+        Registration active = activeEconomy();
+        return active == null ? null : active.handle();
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private void collectActiveChanges(Map<Class<?>, Object> before, Map<Class<?>, Object> after, List<Event> out) {
-        for (Class<?> base : trackedBases) {
-            Object old = before.get(base);
-            Object now = after.get(base);
-            if (now != null && now != old) {
-                out.add(new ActiveProviderChangeEvent(base, old, now));
-            }
+    /**
+     * Add an {@link ActiveProviderChangeEvent} when the active economy handle
+     * is no longer {@code before}. Always invoked under {@code lock}.
+     */
+    private void collectActiveChange(@Nullable Economy before, List<Event> out) {
+        Economy now = activeHandle();
+        if (now != before) {
+            out.add(new ActiveProviderChangeEvent<>(Economy.class, before, now));
         }
     }
 
@@ -573,31 +567,5 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                         + pendingConsumer.service().getName() + " threw", failure);
             }
         }
-    }
-
-    /**
-     * Collect the non-JDK service interfaces/classes in {@code service}'s type
-     * hierarchy (including {@code service} itself). These are the base keys
-     * tracked for active-provider change events; JDK marker interfaces
-     * ({@code java.*} / {@code javax.*}) are excluded to avoid spurious events.
-     */
-    private static Set<Class<?>> conduitBases(Class<?> service) {
-        Set<Class<?>> bases = new LinkedHashSet<>();
-        collectTrackableTypes(service, bases);
-        return bases;
-    }
-
-    private static void collectTrackableTypes(@Nullable Class<?> type, Set<Class<?>> out) {
-        if (type == null || type == Object.class) {
-            return;
-        }
-        String name = type.getName();
-        if (!name.startsWith("java.") && !name.startsWith("javax.")) {
-            out.add(type);
-        }
-        for (Class<?> iface : type.getInterfaces()) {
-            collectTrackableTypes(iface, out);
-        }
-        collectTrackableTypes(type.getSuperclass(), out);
     }
 }
