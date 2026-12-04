@@ -24,34 +24,6 @@ public interface PlayerPointsBackend {
     boolean hasAccount(@NotNull UUID uuid);
 
     /**
-     * Create an account for a UUID that has none.
-     *
-     * @param uuid account owner
-     * @return {@code true} if the host created the account, {@code false} if it
-     *         cannot create one
-     */
-    boolean createAccount(@NotNull UUID uuid);
-
-    /**
-     * Delete an existing account.
-     *
-     * @param uuid account owner
-     * @return {@code true} if the host deleted the account, {@code false} if it
-     *         cannot delete one
-     */
-    boolean deleteAccount(@NotNull UUID uuid);
-
-    /**
-     * Change the display name stored for an existing account.
-     *
-     * @param uuid    account owner
-     * @param newName the new display name
-     * @return {@code true} if the host stored the name, {@code false} if it keeps
-     *         no account name
-     */
-    boolean renameAccount(@NotNull UUID uuid, @NotNull String newName);
-
-    /**
      * @param uuid account owner
      * @return the current points balance, or {@code 0} if unknown
      * @throws RuntimeException if the read fails with an exception; an

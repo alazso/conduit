@@ -85,24 +85,65 @@ public interface Economy extends Capable {
     // --- Account Management ---
 
     /**
+     * Whether the provider holds a record for the account. A deleted account
+     * that the provider keeps as a tombstone is not a record and answers
+     * {@code false}.
+     *
+     * <p>A provider may create a record on a first credit (a deposit or the
+     * credit leg of a transfer) if it documents that; otherwise a credit to an
+     * account with no record answers {@link EconomyResult.AccountNotFound}. A
+     * debit or the debit leg of a transfer from an account with no record
+     * always answers {@code AccountNotFound}. On a provider that creates on a
+     * first credit, a set on an account with no record creates it the same way
+     * and never answers {@code AccountNotFound}. A record created by a first
+     * credit or a first set receives the provider's opening balance first.
+     *
      * @param uuid the account UUID
-     * @return a future resolving {@code true} if the account exists
+     * @return a future resolving {@code true} if the provider holds a record
+     *         for the account; it completes exceptionally when the read fails
      */
     @NotNull CompletableFuture<Boolean> hasAccount(@NotNull UUID uuid);
 
     /**
+     * Create the record of an account. A {@link EconomyResult.Success} reports
+     * that this call created the record; the dispatch layer publishes the
+     * account event {@code CREATED} for it and for nothing else. An existing
+     * record answers {@link EconomyResult.Rejected} with a provider code, never
+     * {@code Success}. A provider that cannot create accounts answers
+     * {@link EconomyResult.Unsupported}. Re-creating a deleted account never
+     * grants the opening balance a second time.
+     *
+     * <p>A lifecycle {@code Success} (from this method, {@link #deleteAccount}
+     * or {@link #renameAccount}) has one shape: {@code account} is the UUID,
+     * {@code currency} is {@link #defaultCurrency()}, {@code newBalance} is the
+     * account's balance in that currency at completion (zero when it has
+     * none), {@code transaction} is null, {@code entries} is empty,
+     * {@code replayed} is false, and {@code operationId} may be null.
+     *
      * @param uuid the account UUID to create
      * @return a future resolving the creation result
      */
     @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid);
 
     /**
+     * Delete the record of an account. It succeeds only when every balance of
+     * the account is zero; otherwise it answers {@link EconomyResult.Rejected}
+     * with a provider code. A provider with a non-zero opening balance keeps a
+     * tombstone, so that re-creation never grants the opening balance twice. A
+     * provider that cannot delete accounts answers
+     * {@link EconomyResult.Unsupported}.
+     *
      * @param uuid the account UUID to delete
      * @return a future resolving the deletion result
      */
     @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid);
 
     /**
+     * Change the display name of an existing record. It creates nothing: an
+     * account with no record answers {@link EconomyResult.AccountNotFound}. A
+     * provider that keeps no display name answers
+     * {@link EconomyResult.Unsupported}, never a {@code Success} for a no-op.
+     *
      * @param uuid    the account UUID to rename
      * @param newName the new display name
      * @return a future resolving the rename result
@@ -110,18 +151,26 @@ public interface Economy extends Capable {
     @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName);
 
     /**
+     * The relationship queries have no decline: each answers the set the
+     * provider's data supports, possibly empty, and a tombstone is in none of
+     * them. An exceptional completion means the read failed.
+     *
      * @param uuid the owner UUID
      * @return a future resolving the accounts this UUID owns
      */
     @NotNull CompletableFuture<Set<UUID>> accountsWithOwnerOf(@NotNull UUID uuid);
 
     /**
+     * Answers as {@link #accountsWithOwnerOf(UUID)} does.
+     *
      * @param uuid the member UUID
      * @return a future resolving the accounts this UUID is a member of
      */
     @NotNull CompletableFuture<Set<UUID>> accountsWithMembershipTo(@NotNull UUID uuid);
 
     /**
+     * Answers as {@link #accountsWithOwnerOf(UUID)} does.
+     *
      * @param uuid the UUID to query
      * @return a future resolving accounts this UUID has any access level to
      */
@@ -130,6 +179,9 @@ public interface Economy extends Capable {
     // --- Balance Queries ---
 
     /**
+     * An account with no record reads zero, never the provider's opening
+     * balance. A failed read completes the future exceptionally.
+     *
      * @param uuid the account UUID
      * @return a future resolving the account's balance in the default currency
      */

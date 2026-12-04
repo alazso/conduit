@@ -24,8 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Account lifecycle, host refusals and read failures in the PlayerPoints bridge,
- * against a fake that mirrors PlayerPoints: every UUID has an account and none
- * can be created, deleted or renamed.
+ * against a fake that mirrors PlayerPoints: every UUID has an account.
  */
 class PlayerPointsEconomyLifecycleTest {
 
@@ -46,33 +45,48 @@ class PlayerPointsEconomyLifecycleTest {
     }
 
     @Test
-    void deleteAccount_is_ProviderError_and_leaves_the_balance_unchanged() {
+    void deleteAccount_is_Unsupported_and_leaves_the_balance_unchanged() {
         EconomyResult result = economy.deleteAccount(alice).join();
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.message()).contains("cannot delete"));
+        assertThat(result).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(backend.look(alice)).isEqualTo(75);
         assertThat(events).isEmpty();
     }
 
     @Test
-    void renameAccount_is_ProviderError() {
+    void renameAccount_is_Unsupported() {
         EconomyResult result = economy.renameAccount(alice, "Renamed").join();
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.message()).contains("keeps no name"));
+        assertThat(result).isInstanceOf(EconomyResult.Unsupported.class);
         assertThat(backend.look(alice)).isEqualTo(75);
         assertThat(events).isEmpty();
     }
 
     @Test
-    void createAccount_succeeds_with_the_current_balance_and_changes_nothing() {
-        EconomyResult result = economy.createAccount(alice).join();
+    void createAccount_is_Unsupported_and_changes_nothing() {
+        assertThat(economy.createAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.createAccount(bob).join()).isInstanceOf(EconomyResult.Unsupported.class);
 
-        assertThat(result).isInstanceOfSatisfying(EconomyResult.Success.class,
-                success -> assertThat(success.newBalance()).isEqualByComparingTo("75"));
         assertThat(backend.look(alice)).isEqualTo(75);
+        assertThat(backend.look(bob)).isZero();
         assertThat(events).isEmpty();
+    }
+
+    @Test
+    void lifecycle_declines_do_not_call_the_host() {
+        backend.failReads();
+
+        assertThat(economy.createAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.deleteAccount(alice).join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(economy.renameAccount(alice, "Renamed").join()).isInstanceOf(EconomyResult.Unsupported.class);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void relationship_queries_answer_a_set() {
+        assertThat(economy.accountsWithOwnerOf(alice).join()).containsExactly(alice);
+        assertThat(economy.accountsWithAccessTo(alice).join()).containsExactly(alice);
+        assertThat(economy.accountsWithMembershipTo(alice).join()).isEmpty();
     }
 
     @Test

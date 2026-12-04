@@ -52,11 +52,13 @@ import java.util.function.Supplier;
  * {@link EconomyResult.ProviderError}; an exception thrown by a backend balance read
  * completes the future exceptionally. The live PlayerPoints API reports a failed
  * database read as {@code 0} instead of throwing (see
- * {@link PlayerPointsBackendImpl}). Account lifecycle calls report what the host did. With
- * PlayerPoints, which cannot create, delete or name an account,
- * {@link #createAccount(UUID)} succeeds because every account already exists,
- * and {@link #deleteAccount(UUID)} and {@link #renameAccount(UUID, String)}
- * resolve to {@link EconomyResult.ProviderError} and leave the balance unchanged.
+ * {@link PlayerPointsBackendImpl}).
+ *
+ * <p>PlayerPoints has no call to create, delete or name an account, so
+ * {@link #createAccount(UUID)}, {@link #deleteAccount(UUID)} and
+ * {@link #renameAccount(UUID, String)} answer {@link EconomyResult.Unsupported}
+ * without calling the host. The relationship queries answer the account itself
+ * when the backend reports it as existing and an empty set otherwise.
  */
 public final class PlayerPointsEconomy implements Economy {
 
@@ -101,42 +103,17 @@ public final class PlayerPointsEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid) && !backend.createAccount(uuid)) {
-                return new EconomyResult.ProviderError(
-                        "PlayerPoints cannot create an account; no account exists for " + uuid, null);
-            }
-            return success(uuid, balanceOf(uuid), null);
-        }));
+        return unsupported("account creation");
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid)) {
-                return new EconomyResult.AccountNotFound(uuid);
-            }
-            BigDecimal last = balanceOf(uuid);
-            if (!backend.deleteAccount(uuid)) {
-                return new EconomyResult.ProviderError(
-                        "PlayerPoints cannot delete an account; the balance of " + uuid + " is unchanged", null);
-            }
-            return success(uuid, last, null);
-        }));
+        return unsupported("account deletion");
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid)) {
-                return new EconomyResult.AccountNotFound(uuid);
-            }
-            if (!backend.renameAccount(uuid, newName)) {
-                return new EconomyResult.ProviderError(
-                        "PlayerPoints keeps no name for an account; the account of " + uuid + " is unchanged", null);
-            }
-            return success(uuid, balanceOf(uuid), null);
-        }));
+        return unsupported("account rename");
     }
 
     @Override
@@ -322,6 +299,10 @@ public final class PlayerPointsEconomy implements Economy {
         return new EconomyResult.ProviderError(
                 "PlayerPoints supports whole-number amounts up to " + Integer.MAX_VALUE + "; got " + amount.toPlainString(),
                 null);
+    }
+
+    private static CompletableFuture<EconomyResult> unsupported(String feature) {
+        return CompletableFuture.completedFuture(new EconomyResult.Unsupported(feature));
     }
 
     private <T> CompletableFuture<T> async(Supplier<T> work) {

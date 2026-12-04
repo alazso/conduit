@@ -36,7 +36,9 @@ import java.util.function.Supplier;
  * failure cannot destroy money. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
  * honoured for offline players that already have an EssentialsX account;
  * operations targeting a never-seen UUID resolve to
- * {@link EconomyResult.AccountNotFound} rather than throwing.
+ * {@link EconomyResult.AccountNotFound} rather than throwing. The bridge never
+ * creates an account: a credit or a set for a UUID the host does not know is
+ * {@code AccountNotFound} too.
  *
  * <p>A write the host refuses resolves to a result and leaves the balance
  * unchanged: a withdrawal refused for the host minimum balance is
@@ -44,11 +46,12 @@ import java.util.function.Supplier;
  * {@link EconomyResult.ProviderError} with the host limit in its message. A
  * failed balance read completes the future exceptionally.
  *
- * <p>Account lifecycle calls report what the host did. With EssentialsX, which
- * creates accounts on first join and cannot delete or name them,
- * {@link #createAccount(UUID)} succeeds only for an account that already exists
- * and {@link #deleteAccount(UUID)} and {@link #renameAccount(UUID, String)}
- * resolve to {@link EconomyResult.ProviderError} for an existing account.
+ * <p>EssentialsX creates an account when a player first joins and has no call
+ * to create, delete or name one, so {@link #createAccount(UUID)},
+ * {@link #deleteAccount(UUID)} and {@link #renameAccount(UUID, String)} answer
+ * {@link EconomyResult.Unsupported} without calling the host. The relationship
+ * queries answer the account itself when the host knows it and an empty set
+ * otherwise.
  */
 public final class EssentialsXEconomy implements Economy {
 
@@ -95,44 +98,17 @@ public final class EssentialsXEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid) && !backend.createAccount(uuid)) {
-                return new EconomyResult.ProviderError(
-                        "EssentialsX creates an account when the player first joins; no account exists for "
-                                + uuid + " and the bridge cannot create one", null);
-            }
-            return success(uuid, backend.balance(uuid), null);
-        }));
+        return unsupported("account creation");
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid)) {
-                return new EconomyResult.AccountNotFound(uuid);
-            }
-            BigDecimal last = backend.balance(uuid);
-            if (!backend.deleteAccount(uuid)) {
-                return new EconomyResult.ProviderError(
-                        "EssentialsX cannot delete an account; the account of " + uuid + " is unchanged", null);
-            }
-            return success(uuid, last, null);
-        }));
+        return unsupported("account deletion");
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return async(() -> locks.withLock(uuid, () -> {
-            if (!backend.hasAccount(uuid)) {
-                return new EconomyResult.AccountNotFound(uuid);
-            }
-            if (!backend.renameAccount(uuid, newName)) {
-                return new EconomyResult.ProviderError(
-                        "EssentialsX keeps no name for an economy account; the account of " + uuid
-                                + " is unchanged", null);
-            }
-            return success(uuid, backend.balance(uuid), null);
-        }));
+        return unsupported("account rename");
     }
 
     @Override
@@ -315,6 +291,10 @@ public final class EssentialsXEconomy implements Economy {
     private static EconomyResult refused(String operation, RuntimeException failure) {
         return new EconomyResult.ProviderError(
                 "EssentialsX refused the " + operation + ": " + failure.getMessage(), failure);
+    }
+
+    private static CompletableFuture<EconomyResult> unsupported(String feature) {
+        return CompletableFuture.completedFuture(new EconomyResult.Unsupported(feature));
     }
 
     private <T> CompletableFuture<T> async(Supplier<T> work) {

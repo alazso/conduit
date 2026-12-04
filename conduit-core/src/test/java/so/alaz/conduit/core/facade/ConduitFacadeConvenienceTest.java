@@ -132,6 +132,7 @@ class ConduitFacadeConvenienceTest {
         registerEconomy();
         UUID from = UUID.randomUUID();
         UUID to = UUID.randomUUID();
+        Conduit.getEconomy().set(from, BigDecimal.ZERO).join();
 
         EconomyResult result = Conduit.transfer(from, to, new BigDecimal("25.00"), "gift").join();
 

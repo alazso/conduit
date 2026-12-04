@@ -2,7 +2,6 @@ package so.alaz.conduit.bridge.playerpoints;
 
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -11,36 +10,17 @@ import java.util.concurrent.ConcurrentMap;
  * In-memory {@link PlayerPointsBackend} for exercising the bridge translation
  * logic without a live PlayerPoints/server.
  *
- * <p>The default mode mirrors production: every UUID has an account, and create,
- * delete and rename answer {@code false}. {@link #withAccountLifecycle()} models
- * a host that tracks accounts and can create, delete and rename them, which
- * PlayerPoints cannot; the shared conformance suite needs it because it asserts
- * existence transitions across create and delete.
+ * <p>Like the production backend, every UUID has an account.
  */
 class FakePlayerPointsBackend implements PlayerPointsBackend {
 
-    private final Set<UUID> accounts = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<UUID, Integer> points = new ConcurrentHashMap<>();
-    private final boolean accountLifecycle;
     private volatile boolean changesVetoed;
     private volatile boolean readsFail;
-
-    FakePlayerPointsBackend() {
-        this(false);
-    }
-
-    private FakePlayerPointsBackend(boolean accountLifecycle) {
-        this.accountLifecycle = accountLifecycle;
-    }
-
-    static FakePlayerPointsBackend withAccountLifecycle() {
-        return new FakePlayerPointsBackend(true);
-    }
 
     // Mirrors a player PlayerPoints knows: the account exists and holds zero points.
     void join(@NotNull UUID uuid) {
         points.putIfAbsent(uuid, 0);
-        accounts.add(uuid);
     }
 
     // Mirrors a cancelled PlayerPoints change event: give, take, set and pay answer false.
@@ -54,30 +34,7 @@ class FakePlayerPointsBackend implements PlayerPointsBackend {
 
     @Override
     public boolean hasAccount(@NotNull UUID uuid) {
-        return !accountLifecycle || accounts.contains(uuid);
-    }
-
-    @Override
-    public boolean createAccount(@NotNull UUID uuid) {
-        if (!accountLifecycle) {
-            return false;
-        }
-        points.putIfAbsent(uuid, 0);
-        return accounts.add(uuid);
-    }
-
-    @Override
-    public boolean deleteAccount(@NotNull UUID uuid) {
-        if (!accountLifecycle) {
-            return false;
-        }
-        points.remove(uuid);
-        return accounts.remove(uuid);
-    }
-
-    @Override
-    public boolean renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return accountLifecycle && accounts.contains(uuid);
+        return true;
     }
 
     @Override

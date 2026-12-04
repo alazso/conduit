@@ -13,11 +13,7 @@ import java.util.UUID;
  * Production {@link EssentialsEconomyBackend} backed by the EssentialsX economy
  * API ({@link com.earth2me.essentials.api.Economy} UUID methods).
  *
- * <p>EssentialsX creates a user account when a player first joins and exposes
- * no call to create, delete or name an account by UUID, so
- * {@link #createAccount(UUID)}, {@link #deleteAccount(UUID)} and
- * {@link #renameAccount(UUID, String)} always answer {@code false}. Checked
- * EssentialsX exceptions surface as {@link EssentialsBackendException}.
+ * <p>Checked EssentialsX exceptions surface as {@link EssentialsBackendException}.
  */
 public final class EssentialsXBackend implements EssentialsEconomyBackend {
 
@@ -32,21 +28,6 @@ public final class EssentialsXBackend implements EssentialsEconomyBackend {
     @Override
     public boolean hasAccount(@NotNull UUID uuid) {
         return Economy.playerExists(uuid);
-    }
-
-    @Override
-    public boolean createAccount(@NotNull UUID uuid) {
-        return false;
-    }
-
-    @Override
-    public boolean deleteAccount(@NotNull UUID uuid) {
-        return false;
-    }
-
-    @Override
-    public boolean renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return false;
     }
 
     @Override

@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -60,6 +61,32 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link TransactionType#ADMIN_SET} entry. The record is kept in memory
  * through {@link IdempotencyStore} and is lost with the instance.
  *
+ * <p>An account exists when the mock holds a record for it. A record is
+ * created by {@link #createAccount(UUID)}, by a first credit (a deposit or the
+ * credit leg of a transfer) and by a first set. A withdrawal or the debit leg
+ * of a transfer from an account with no record answers
+ * {@link EconomyResult.AccountNotFound}, and a balance read for it returns
+ * zero. A new record receives the opening balance of
+ * {@link Builder#openingBalance(BigDecimal)} in the default currency, written
+ * to history as a {@link TransactionType#SYSTEM} entry whose metadata maps
+ * {@link Transaction#NATIVE_TYPE_KEY} to {@value #OPENING}; that entry is not
+ * part of the mutation's {@link EconomyResult.Success#entries()}. A zero
+ * opening balance writes no entry.
+ *
+ * <p>{@link #createAccount(UUID)} for an existing record answers
+ * {@link EconomyResult.Rejected} with the code
+ * {@code <name>:account_exists}, where {@code <name>} is
+ * {@link #getName()} in lower case. {@link #deleteAccount(UUID)} succeeds only
+ * when every balance of the account is zero, otherwise it answers
+ * {@code Rejected} with the code {@code <name>:balance_not_zero}. A deleted
+ * account leaves a tombstone: {@link #hasAccount(UUID)} answers {@code false},
+ * the account reads zero and is in none of the relationship sets, and a later
+ * {@code createAccount}, first credit or first set makes it a record again
+ * without a second opening grant. {@link #renameAccount(UUID, String)} answers
+ * {@code AccountNotFound} for an account with no record and creates nothing.
+ * A lifecycle success has the account's default-currency balance, no
+ * transaction, no entries and no operation id.
+ *
  * <p>All operations complete synchronously (the returned futures are already
  * complete); tests {@code join()} them explicitly. Monetary values are
  * {@link BigDecimal} throughout, with no {@code double} anywhere.
@@ -73,11 +100,15 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     private static final UUID NIL = new UUID(0L, 0L);
 
+    /** Native type of the opening grant entry. */
+    public static final String OPENING = "OPENING";
+
     private final Map<String, Currency> currencies;
     private final BigDecimal openingBalance;
 
     private final Map<UUID, Map<String, BigDecimal>> balances = new ConcurrentHashMap<>();
     private final Map<UUID, String> names = new ConcurrentHashMap<>();
+    private final Set<UUID> tombstones = ConcurrentHashMap.newKeySet();
     private final Map<UUID, List<Transaction>> history = new ConcurrentHashMap<>();
     private final IdempotencyStore idempotency = new IdempotencyStore();
     private final Map<String, Bank> banks = new ConcurrentHashMap<>();
@@ -106,26 +137,36 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        balances.computeIfAbsent(uuid, k -> defaultAccount());
-        return done(success(uuid, balanceOf(uuid, defaultCurrency()), null));
+        if (balances.containsKey(uuid)) {
+            return done(new EconomyResult.Rejected(code("account_exists"), "An account already exists for " + uuid));
+        }
+        open(uuid);
+        return done(lifecycle(uuid));
     }
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        if (!balances.containsKey(uuid)) {
+        Map<String, BigDecimal> account = balances.get(uuid);
+        if (account == null) {
             return done(new EconomyResult.AccountNotFound(uuid));
         }
-        BigDecimal last = balanceOf(uuid, defaultCurrency());
+        if (account.values().stream().anyMatch(balance -> balance.signum() != 0)) {
+            return done(new EconomyResult.Rejected(code("balance_not_zero"),
+                    "The account of " + uuid + " still holds a balance"));
+        }
         balances.remove(uuid);
         names.remove(uuid);
-        return done(success(uuid, last, null));
+        tombstones.add(uuid);
+        return done(lifecycle(uuid));
     }
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        ensure(uuid);
+        if (!balances.containsKey(uuid)) {
+            return done(new EconomyResult.AccountNotFound(uuid));
+        }
         names.put(uuid, newName);
-        return done(success(uuid, balanceOf(uuid, defaultCurrency()), null));
+        return done(lifecycle(uuid));
     }
 
     @Override
@@ -190,33 +231,36 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     private EconomyResult credit(MutationRequest request, Currency currency) {
         UUID account = request.account();
-        ensure(account);
-        BigDecimal before = balanceOf(account, currency);
+        Map<String, BigDecimal> balance = open(account);
+        BigDecimal before = balance.getOrDefault(currency.id(), BigDecimal.ZERO);
         BigDecimal after = before.add(request.amount());
-        balances.get(account).put(currency.id(), after);
+        balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.DEPOSIT, account, currency, request.amount(), before, after);
         return committed(request, currency, after, List.of(txn));
     }
 
     private EconomyResult debit(MutationRequest request, Currency currency) {
         UUID account = request.account();
-        ensure(account);
-        BigDecimal before = balanceOf(account, currency);
+        Map<String, BigDecimal> balance = balances.get(account);
+        if (balance == null) {
+            return new EconomyResult.AccountNotFound(account);
+        }
+        BigDecimal before = balance.getOrDefault(currency.id(), BigDecimal.ZERO);
         if (before.compareTo(request.amount()) < 0) {
             return new EconomyResult.InsufficientFunds(before, request.amount(), currency);
         }
         BigDecimal after = before.subtract(request.amount());
-        balances.get(account).put(currency.id(), after);
+        balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.WITHDRAWAL, account, currency, request.amount(), before, after);
         return committed(request, currency, after, List.of(txn));
     }
 
     private EconomyResult overwrite(MutationRequest request, Currency currency) {
         UUID account = request.account();
-        ensure(account);
-        BigDecimal before = balanceOf(account, currency);
+        Map<String, BigDecimal> balance = open(account);
+        BigDecimal before = balance.getOrDefault(currency.id(), BigDecimal.ZERO);
         BigDecimal after = request.amount();
-        balances.get(account).put(currency.id(), after);
+        balance.put(currency.id(), after);
         Transaction txn = record(request, TransactionType.ADMIN_SET, account, currency, after.subtract(before).abs(),
                 before, after);
         return committed(request, currency, after, List.of(txn));
@@ -226,17 +270,20 @@ public final class MockEconomy extends AbstractEconomyProvider
         UUID from = request.account();
         UUID to = Objects.requireNonNull(request.counterparty());
         BigDecimal amount = request.amount();
-        ensure(from);
-        ensure(to);
-        BigDecimal fromBefore = balanceOf(from, currency);
+        Map<String, BigDecimal> source = balances.get(from);
+        if (source == null) {
+            return new EconomyResult.AccountNotFound(from);
+        }
+        BigDecimal fromBefore = source.getOrDefault(currency.id(), BigDecimal.ZERO);
         if (fromBefore.compareTo(amount) < 0) {
             return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
         }
+        Map<String, BigDecimal> target = open(to);
         BigDecimal fromAfter = fromBefore.subtract(amount);
-        BigDecimal toBefore = balanceOf(to, currency);
+        BigDecimal toBefore = target.getOrDefault(currency.id(), BigDecimal.ZERO);
         BigDecimal toAfter = toBefore.add(amount);
-        balances.get(from).put(currency.id(), fromAfter);
-        balances.get(to).put(currency.id(), toAfter);
+        source.put(currency.id(), fromAfter);
+        target.put(currency.id(), toAfter);
         Transaction out = record(request, TransactionType.TRANSFER_OUT, from, currency, amount, fromBefore, fromAfter);
         Transaction in = record(request, TransactionType.TRANSFER_IN, to, currency, amount, toBefore, toAfter);
         return committed(request, currency, fromAfter, List.of(out, in));
@@ -408,14 +455,33 @@ public final class MockEconomy extends AbstractEconomyProvider
 
     // --- Internals ---
 
-    private Map<String, BigDecimal> defaultAccount() {
-        Map<String, BigDecimal> acct = new ConcurrentHashMap<>();
-        acct.put(defaultCurrency().id(), openingBalance);
-        return acct;
+    /**
+     * The record of {@code uuid}, created when there is none. A new record that
+     * is not a tombstone receives the opening grant.
+     */
+    private Map<String, BigDecimal> open(UUID uuid) {
+        Map<String, BigDecimal> existing = balances.get(uuid);
+        if (existing != null) {
+            return existing;
+        }
+        Map<String, BigDecimal> created = new ConcurrentHashMap<>();
+        balances.put(uuid, created);
+        if (!tombstones.remove(uuid) && openingBalance.signum() > 0) {
+            Currency currency = defaultCurrency();
+            created.put(currency.id(), openingBalance);
+            history.computeIfAbsent(uuid, k -> new ArrayList<>()).add(entry(TransactionType.SYSTEM, null, uuid,
+                    currency, openingBalance, BigDecimal.ZERO, openingBalance, null,
+                    Map.of(Transaction.NATIVE_TYPE_KEY, OPENING)));
+        }
+        return created;
     }
 
-    private void ensure(UUID uuid) {
-        balances.computeIfAbsent(uuid, k -> defaultAccount());
+    private EconomyResult.Success lifecycle(UUID uuid) {
+        return success(uuid, balanceOf(uuid, defaultCurrency()), null);
+    }
+
+    private String code(String reason) {
+        return getName().toLowerCase(Locale.ROOT) + ":" + reason;
     }
 
     private BigDecimal balanceOf(UUID uuid, Currency currency) {
@@ -503,10 +569,14 @@ public final class MockEconomy extends AbstractEconomyProvider
         }
 
         /**
-         * Set the balance, in the default currency, that an account holds when
-         * the mock creates it: through {@link MockEconomy#createAccount(UUID)}
-         * or on its first mutation. Accounts added with
-         * {@link #withAccount(UUID, BigDecimal)} hold the amount given there.
+         * Set the balance, in the default currency, that an account receives
+         * when the mock creates its record: through
+         * {@link MockEconomy#createAccount(UUID)}, a first credit or a first set.
+         * A non-zero grant is written to history as a
+         * {@link TransactionType#SYSTEM} entry. An account that was deleted
+         * receives no second grant. Accounts added with
+         * {@link #withAccount(UUID, BigDecimal)} hold the amount given there and
+         * receive no grant.
          *
          * @param amount the opening balance; zero by default
          * @return this builder

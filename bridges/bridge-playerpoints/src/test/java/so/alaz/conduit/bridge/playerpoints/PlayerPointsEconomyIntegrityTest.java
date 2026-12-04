@@ -63,7 +63,12 @@ class PlayerPointsEconomyIntegrityTest {
 
     @Test
     void mutation_on_unknown_account_resolves_to_AccountNotFound() {
-        FakePlayerPointsBackend backend = FakePlayerPointsBackend.withAccountLifecycle();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend() {
+            @Override
+            public boolean hasAccount(@NotNull UUID uuid) {
+                return false;
+            }
+        };
         Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
 
         EconomyResult deposit = economy.deposit(UUID.randomUUID(), TEN).join();

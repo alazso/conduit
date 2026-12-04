@@ -122,6 +122,13 @@ import java.util.logging.Logger;
  * copy taking the {@link TransactionContext} metadata only when the entry has
  * none and no reason.
  *
+ * <p>{@link #createAccount}, {@link #deleteAccount} and {@link #renameAccount}
+ * publish one {@link EconomyAccountEvent} ({@code CREATED}, {@code DELETED},
+ * {@code RENAMED}) exactly when the provider answers
+ * {@link EconomyResult.Success}, and none for any other answer. The dispatcher
+ * reads no account state to decide it. An account that a provider creates on
+ * a first credit or a first set gets no account event.
+ *
  * <p>A retired dispatcher (see {@link #retire()}) fails every read with
  * {@link ProviderNotFoundException} and answers every mutation and lifecycle
  * call with {@code Rejected(provider_retired)} without reaching the delegate.
@@ -270,12 +277,12 @@ public final class EconomyDispatcher implements
         if (retired) {
             return retiredResult();
         }
-        return delegate.hasAccount(uuid).thenCompose(existed -> delegate.createAccount(uuid).thenApply(result -> {
-            if (result.isSuccess() && !existed) {
+        return delegate.createAccount(uuid).thenApply(result -> {
+            if (result.isSuccess()) {
                 publish(new EconomyAccountEvent(uuid, AccountEventType.CREATED));
             }
             return result;
-        }));
+        });
     }
 
     @Override

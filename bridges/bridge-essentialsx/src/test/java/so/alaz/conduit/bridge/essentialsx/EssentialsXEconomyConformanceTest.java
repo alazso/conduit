@@ -11,10 +11,10 @@ import java.util.UUID;
  * without a live server.
  *
  * <p>The suite prepares each account with a first join on the fake, as on a
- * live server. It also creates, deletes and renames accounts through the
- * provider, so it runs against the fake's account-lifecycle mode. EssentialsX
- * itself supports none of the three; {@link EssentialsXEconomyLifecycleTest}
- * covers the bridge against a fake that mirrors it.
+ * live server. The bridge declines account creation, deletion and rename, so
+ * the lifecycle cases that need them are aborted by the suite's assumptions;
+ * {@link EssentialsXEconomyLifecycleTest} covers the declines through the
+ * dispatch layer.
  */
 class EssentialsXEconomyConformanceTest extends AbstractEconomyConformanceTest {
 
@@ -22,7 +22,7 @@ class EssentialsXEconomyConformanceTest extends AbstractEconomyConformanceTest {
 
     @Override
     protected Economy createEconomy() {
-        backend = FakeEssentialsBackend.withAccountLifecycle();
+        backend = new FakeEssentialsBackend();
         return new EssentialsXEconomy(backend, Runnable::run);
     }
 

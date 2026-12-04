@@ -30,6 +30,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code MultiCurrencyEconomy}) you can faithfully support, and validate against
  * the shared conformance suites in {@code conduit-test-fixtures}.
  *
+ * <p>An account exists when the store holds a record for it.
+ * {@link #createAccount(UUID)} creates one, and so does a first credit (a
+ * deposit or the credit leg of a transfer) and a first set; the opening
+ * balance is zero. A withdrawal or the debit leg of a transfer from an account
+ * with no record answers {@link EconomyResult.AccountNotFound}.
+ * {@code createAccount} for an existing record answers
+ * {@link EconomyResult.Rejected} with the code {@code template:account_exists}.
+ * {@link #deleteAccount(UUID)} succeeds only when the balance is zero and
+ * otherwise answers {@code Rejected} with the code
+ * {@code template:balance_not_zero}. The store keeps no display name, so
+ * {@link #renameAccount(UUID, String)} answers {@link EconomyResult.Unsupported}.
+ *
  * <p>Safe for concurrent callers: every operation that reads and then writes a
  * balance runs under one monitor.
  */
@@ -60,22 +72,29 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> createAccount(@NotNull UUID uuid) {
-        balances.putIfAbsent(uuid, BigDecimal.ZERO);
-        return done(success(uuid, balances.get(uuid), null));
+        if (balances.putIfAbsent(uuid, BigDecimal.ZERO) != null) {
+            return done(new EconomyResult.Rejected("template:account_exists", "An account already exists for " + uuid));
+        }
+        return done(success(uuid, BigDecimal.ZERO, null));
     }
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> deleteAccount(@NotNull UUID uuid) {
-        BigDecimal last = balances.remove(uuid);
-        if (last == null) {
+        BigDecimal balance = balances.get(uuid);
+        if (balance == null) {
             return done(new EconomyResult.AccountNotFound(uuid));
         }
-        return done(success(uuid, last, null));
+        if (balance.signum() != 0) {
+            return done(new EconomyResult.Rejected("template:balance_not_zero",
+                    "The account of " + uuid + " still holds a balance"));
+        }
+        balances.remove(uuid);
+        return done(success(uuid, BigDecimal.ZERO, null));
     }
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> renameAccount(@NotNull UUID uuid, @NotNull String newName) {
-        return done(success(uuid, balances.getOrDefault(uuid, BigDecimal.ZERO), null));
+        return done(new EconomyResult.Unsupported("account rename"));
     }
 
     @Override
@@ -123,7 +142,10 @@ public final class TemplateEconomy implements Economy {
 
     @Override
     public synchronized @NotNull CompletableFuture<EconomyResult> withdraw(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        BigDecimal before = balances.getOrDefault(uuid, BigDecimal.ZERO);
+        BigDecimal before = balances.get(uuid);
+        if (before == null) {
+            return done(new EconomyResult.AccountNotFound(uuid));
+        }
         if (before.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(before, amount, currency));
         }
@@ -138,7 +160,7 @@ public final class TemplateEconomy implements Economy {
     }
 
     @Override
-    public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
+    public synchronized @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
         balances.put(uuid, amount);
         return done(success(uuid, amount, null));
     }
@@ -148,7 +170,10 @@ public final class TemplateEconomy implements Economy {
         if (from.equals(to)) {
             throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
-        BigDecimal fromBefore = balances.getOrDefault(from, BigDecimal.ZERO);
+        BigDecimal fromBefore = balances.get(from);
+        if (fromBefore == null) {
+            return done(new EconomyResult.AccountNotFound(from));
+        }
         if (fromBefore.compareTo(amount) < 0) {
             return done(new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
         }

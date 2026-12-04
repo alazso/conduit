@@ -10,10 +10,11 @@ import java.util.UUID;
  * bridge, driven by an in-memory fake backend and a synchronous executor.
  *
  * <p>The suite prepares each account as a player PlayerPoints knows, seeded on
- * the fake. It also creates, deletes and renames accounts through the provider,
- * so it runs against the fake's account-lifecycle mode. PlayerPoints itself
- * supports none of the three; {@link PlayerPointsEconomyLifecycleTest} covers
- * the bridge against a fake that mirrors it.
+ * the fake. Every UUID has an account on PlayerPoints and the bridge declines
+ * account creation, deletion and rename, so the lifecycle cases that need an
+ * account with no record or a deletion are aborted by the suite's assumptions;
+ * {@link PlayerPointsEconomyLifecycleTest} covers the declines through the
+ * dispatch layer.
  */
 class PlayerPointsEconomyConformanceTest extends AbstractEconomyConformanceTest {
 
@@ -21,7 +22,7 @@ class PlayerPointsEconomyConformanceTest extends AbstractEconomyConformanceTest 
 
     @Override
     protected Economy createEconomy() {
-        backend = FakePlayerPointsBackend.withAccountLifecycle();
+        backend = new FakePlayerPointsBackend();
         return new PlayerPointsEconomy(backend, Runnable::run);
     }
 
