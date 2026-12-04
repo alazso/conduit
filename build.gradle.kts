@@ -29,7 +29,10 @@ tasks.named<Jar>("jar") {
     enabled = false
 }
 
-subprojects {
+// The grouping projects :bridges and :examples have no sources; the shared Java
+// conventions apply to leaf projects only, so no empty bridges-*.jar or
+// examples-*.jar is built.
+configure(subprojects.filter { it.childProjects.isEmpty() }) {
     apply(plugin = "java-library")
     apply(plugin = "jacoco")
 
