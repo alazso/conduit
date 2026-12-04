@@ -254,7 +254,7 @@ public interface ProviderRegistry {
     @ApiStatus.AvailableSince("1.1.0")
     void unsubscribeProvider(@NotNull Consumer<?> consumer);
 
-    // --- Caller identity &amp; interceptors ---
+    // --- Caller identity and interceptors ---
 
     /**
      * Register a plugin as a caller. Idempotent; call once in {@code onEnable()}.

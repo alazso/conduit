@@ -91,7 +91,7 @@ class ProviderRegistryImplTest {
         registry.register(Base.class, baseHigh, plugin, ServicePriority.High);
         registry.register(ExtA.class, extNormal, plugin, ServicePriority.Normal);
 
-        // Subtype specificity is NOT a tiebreaker — priority is.
+        // Subtype specificity is NOT a tiebreaker; priority is.
         assertThat(registry.getProvider(Base.class)).contains(baseHigh);
     }
 

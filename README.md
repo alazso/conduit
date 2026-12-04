@@ -4,7 +4,6 @@
 ## **A modern Economy abstraction for Minecraft.**
 
 [![Build](https://img.shields.io/github/actions/workflow/status/alazso/Conduit/ci.yml?branch=main&style=flat-square&label=build)](https://github.com/alazso/Conduit/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/codecov/c/github/alazso/Conduit?style=flat-square&label=coverage)](https://codecov.io/gh/alazso/Conduit)
 [![Code quality](https://img.shields.io/codefactor/grade/github/alazso/Conduit?style=flat-square&label=code%20quality)](https://www.codefactor.io/repository/github/alazso/Conduit)
 [![Release](https://img.shields.io/github/v/release/alazso/Conduit?style=flat-square&sort=semver)](https://github.com/alazso/Conduit/releases)
 [![License](https://img.shields.io/github/license/alazso/Conduit?style=flat-square)](LICENSE)

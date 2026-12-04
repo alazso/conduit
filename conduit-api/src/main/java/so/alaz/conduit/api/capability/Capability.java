@@ -9,7 +9,7 @@ import org.jetbrains.annotations.ApiStatus;
  * <p><strong>These are not structural capabilities.</strong> Banking,
  * transaction history, and multi-currency are expressed through the
  * {@code BankingEconomy} / {@code TransactionalEconomy} /
- * {@code MultiCurrencyEconomy} extension interfaces — their presence in the
+ * {@code MultiCurrencyEconomy} extension interfaces: their presence in the
  * registry is the capability signal. There is deliberately no
  * {@code Capability.BANKING}, {@code Capability.MULTI_CURRENCY}, or
  * {@code Capability.TRANSACTION_HISTORY}; recreating the structural

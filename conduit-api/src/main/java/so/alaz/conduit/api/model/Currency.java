@@ -9,10 +9,15 @@ import java.math.BigDecimal;
  * Represents a currency within an economy.
  *
  * <p>Economies that support only a single currency expose it via
- * {@link so.alaz.conduit.api.economy.Economy#defaultCurrency()}. The currency,
- * not the provider, defines the allowed monetary precision via
- * {@link #decimalPlaces()}; amounts whose scale exceeds that precision once
- * their trailing zeros are removed are rejected at the API boundary.
+ * {@link so.alaz.conduit.api.economy.Economy#defaultCurrency()}.
+ *
+ * <p>A currency is identified by {@link #id()}, never by object identity. The
+ * provider's own definition of a currency is authoritative for scale: the
+ * dispatch layer resolves a request's currency by id against the provider and
+ * validates the amount against the provider's {@link #decimalPlaces()}, so a
+ * consumer-built {@code Currency} with the same id and a different scale cannot
+ * change validation. An amount whose scale exceeds that value once its trailing
+ * zeros are removed is rejected.
  */
 @ApiStatus.AvailableSince("1.0.0")
 public interface Currency {

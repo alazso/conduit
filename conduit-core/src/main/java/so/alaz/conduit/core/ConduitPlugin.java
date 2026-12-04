@@ -66,7 +66,7 @@ public final class ConduitPlugin extends JavaPlugin {
 
         getComponentLogger().info(Component.text("Conduit ", NamedTextColor.GREEN)
                 .append(Component.text(getPluginMeta().getVersion(), NamedTextColor.AQUA))
-                .append(Component.text(" enabled — economy abstraction ready.", NamedTextColor.GREEN)));
+                .append(Component.text(" enabled, economy abstraction ready.", NamedTextColor.GREEN)));
     }
 
     @Override

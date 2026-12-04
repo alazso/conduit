@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * exercised through a real {@link ProviderRegistryImpl} (so the dispatch-decorated
  * handle, with its synchronous amount validation, is on the path). The facade
  * lives in {@code conduit-api}, but it can only be meaningfully tested where a
- * registry and {@link MockEconomy} coexist — i.e. {@code conduit-core} test scope.
+ * registry and {@link MockEconomy} coexist, that is {@code conduit-core} test scope.
  * Coverage of the api class does not affect core's JaCoCo gate, which measures
  * core's own compiled classes only.
  */
@@ -198,7 +198,7 @@ class ConduitFacadeConvenienceTest {
         UUID account = UUID.randomUUID();
 
         // Negative magnitude and scale-overflow both fail at the call boundary,
-        // before any future exists — not delivered via exceptionally().
+        // before any future exists, not delivered via exceptionally().
         assertThatThrownBy(() -> Conduit.deposit(account, new BigDecimal("-5.00"), "reward"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Conduit.deposit(account, new BigDecimal("1.234"), "reward"))

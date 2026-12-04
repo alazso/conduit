@@ -16,8 +16,8 @@ import java.util.concurrent.CompletableFuture;
  * <p>This is a <strong>structural capability</strong>: a provider's ability to
  * produce a leaderboard is signalled by implementing this interface, exactly as
  * banking and multi-currency are. There is deliberately no {@code Capability}
- * flag for it. A generic fallback is impossible — the base {@link Economy}
- * surface has no way to enumerate every account — so consumers that need
+ * flag for it. A generic fallback is impossible (the base {@link Economy}
+ * surface has no way to enumerate every account), so consumers that need
  * baltop must resolve {@code getProvider(LeaderboardEconomy.class)} and handle
  * its absence.
  */

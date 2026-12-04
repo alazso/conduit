@@ -23,7 +23,7 @@ import java.util.UUID;
  * @param balanceAfter  the target balance after the operation
  * @param reason        a human-readable reason, or {@code null} if not provided
  * @param metadata      economy-scoped audit tags (e.g. {@code shop_id},
- *                      {@code item_id}) — <strong>not</strong> a general metadata
+ *                      {@code item_id}), <strong>not</strong> a general metadata
  *                      domain; defensively copied to preserve immutability
  * @param timestamp     when the operation committed
  */

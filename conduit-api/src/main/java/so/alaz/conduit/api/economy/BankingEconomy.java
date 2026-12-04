@@ -18,7 +18,7 @@ import java.util.concurrent.CompletableFuture;
  * Economy providers that support shared bank accounts.
  *
  * <p>Extends {@link Economy} so a single provider handles both player accounts
- * and banks — backend identity is structural.
+ * and banks, so backend identity is structural.
  * {@code registry.getProvider(BankingEconomy.class)} returning empty is the
  * signal that the active economy does not support banks.
  *
