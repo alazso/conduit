@@ -59,9 +59,15 @@ import java.util.logging.Logger;
  *   <li>a retired handle answers {@code Rejected(provider_retired)};</li>
  *   <li>a request with an operation id on a provider that is not a
  *       {@link TransactionalEconomy} answers {@code Unsupported("idempotency")};</li>
- *   <li>the currency is passed to the provider unchanged;</li>
+ *   <li>the currency is resolved by {@link Currency#id()} against the
+ *       provider's {@link Economy#defaultCurrency()} and, on a
+ *       {@link MultiCurrencyEconomy}, its
+ *       {@link MultiCurrencyEconomy#supportedCurrencies()}, and the request
+ *       carries the provider's own {@link Currency} from here on. An unknown id
+ *       answers {@code CurrencyNotSupported} on a {@link MultiCurrencyEconomy}
+ *       and {@code Unsupported("currency")} on any other provider;</li>
  *   <li>the amount is validated and normalised by {@link AmountValidator}
- *       against the request's currency; a failure throws
+ *       against the provider's currency; a failure throws
  *       {@link IllegalArgumentException} synchronously;</li>
  *   <li>the interceptors run on the submitting thread, one context per affected
  *       account, each carrying the request; a veto answers
@@ -456,7 +462,13 @@ public final class EconomyDispatcher implements
         if (submitted.operationId() != null && !(delegate instanceof TransactionalEconomy)) {
             return CompletableFuture.completedFuture(new EconomyResult.Unsupported("idempotency"));
         }
-        MutationRequest request = validated(submitted);
+        Currency currency = resolve(submitted.currency());
+        if (currency == null) {
+            return CompletableFuture.completedFuture(delegate instanceof MultiCurrencyEconomy
+                    ? new EconomyResult.CurrencyNotSupported(submitted.currency())
+                    : new EconomyResult.Unsupported("currency"));
+        }
+        MutationRequest request = validated(submitted, currency);
         if (!authorised(request)) {
             return vetoed();
         }
@@ -464,15 +476,30 @@ public final class EconomyDispatcher implements
                 .thenApply(result -> publishEntries(result, request.caller(), request.reason(), request.metadata()));
     }
 
-    private static MutationRequest validated(MutationRequest request) {
+    private @Nullable Currency resolve(Currency requested) {
+        Currency defaultCurrency = delegate.defaultCurrency();
+        if (defaultCurrency.id().equals(requested.id())) {
+            return defaultCurrency;
+        }
+        if (delegate instanceof MultiCurrencyEconomy multi) {
+            for (Currency supported : multi.supportedCurrencies()) {
+                if (supported.id().equals(requested.id())) {
+                    return supported;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static MutationRequest validated(MutationRequest request, Currency currency) {
         BigDecimal amount = request.kind() == MutationRequest.Kind.SET
-                ? AmountValidator.validateAbsolute(request.amount(), request.currency())
-                : AmountValidator.validateMagnitude(request.amount(), request.currency());
-        if (amount.equals(request.amount())) {
+                ? AmountValidator.validateAbsolute(request.amount(), currency)
+                : AmountValidator.validateMagnitude(request.amount(), currency);
+        if (amount.equals(request.amount()) && currency == request.currency()) {
             return request;
         }
         return new MutationRequest(request.kind(), request.account(), request.counterparty(), amount,
-                request.currency(), request.operationId(), request.actor(), request.reason(), request.metadata(),
+                currency, request.operationId(), request.actor(), request.reason(), request.metadata(),
                 request.caller());
     }
 

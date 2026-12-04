@@ -16,6 +16,8 @@ import so.alaz.conduit.api.economy.MutationRequest;
 import so.alaz.conduit.api.economy.TransactionContext;
 import so.alaz.conduit.api.event.EconomyTransactionEvent;
 import so.alaz.conduit.api.event.EconomyTransactionInterceptor.InterceptContext;
+import so.alaz.conduit.api.model.Currency;
+import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.model.TransactionType;
 import so.alaz.conduit.api.result.EconomyResult;
@@ -48,6 +50,7 @@ class DispatchPipelineTest {
     private static final BigDecimal TEN = new BigDecimal("10.00");
     private static final UUID ALICE = UUID.randomUUID();
     private static final UUID BOB = UUID.randomUUID();
+    private static final Currency RUBIES = new SimpleCurrency("rubies", "ruby", "rubies", "R", 2, false);
 
     private final List<InterceptContext> contexts = new CopyOnWriteArrayList<>();
 
@@ -149,17 +152,25 @@ class DispatchPipelineTest {
                 rejected -> assertThat(rejected.code()).isEqualTo(EconomyResult.Rejected.PROVIDER_RETIRED));
         Consumer<EconomyResult> idempotency = result -> assertThat(result)
                 .isEqualTo(new EconomyResult.Unsupported("idempotency"));
+        Consumer<EconomyResult> currency = result -> assertThat(result)
+                .isEqualTo(new EconomyResult.Unsupported("currency"));
+        BigDecimal overScale = new BigDecimal("1.001");
+        Currency known = ScriptedEconomy.COINS;
         return Stream.of(
-                Arguments.of("retired with a key on a non-transactional provider", true, true, TEN, retired),
-                Arguments.of("retired with an over-scale amount", true, false, new BigDecimal("1.001"), retired),
-                Arguments.of("key on a non-transactional provider with an over-scale amount", false, true,
-                        new BigDecimal("1.001"), idempotency));
+                Arguments.of("retired with a key on a non-transactional provider", true, true, known, TEN, retired),
+                Arguments.of("retired with an unknown currency", true, false, RUBIES, TEN, retired),
+                Arguments.of("retired with an over-scale amount", true, false, known, overScale, retired),
+                Arguments.of("key on a non-transactional provider with an unknown currency", false, true, RUBIES, TEN,
+                        idempotency),
+                Arguments.of("key on a non-transactional provider with an over-scale amount", false, true, known,
+                        overScale, idempotency),
+                Arguments.of("unknown currency with an over-scale amount", false, false, RUBIES, overScale, currency));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("checkPairs")
-    void synchronous_checks_apply_in_listed_order(
-            String name, boolean retire, boolean keyed, BigDecimal amount, Consumer<EconomyResult> expected) {
+    void synchronous_checks_apply_in_listed_order(String name, boolean retire, boolean keyed, Currency currency,
+                                                  BigDecimal amount, Consumer<EconomyResult> expected) {
 
         ScriptedEconomy provider = new ScriptedEconomy();
         EconomyDispatcher dispatcher = new EconomyDispatcher(provider, interceptors, events);
@@ -168,7 +179,7 @@ class DispatchPipelineTest {
         }
 
         EconomyResult result = dispatcher.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null, amount,
-                ScriptedEconomy.COINS, keyed ? UUID.randomUUID() : null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+                currency, keyed ? UUID.randomUUID() : null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
 
         expected.accept(result);
         assertThat(provider.calls()).isEmpty();
@@ -185,6 +196,65 @@ class DispatchPipelineTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("scale");
         assertThat(contexts).isEmpty();
+    }
+
+    @Test
+    void scale_validated_against_the_provider_currency_not_the_consumer_object() {
+        RecordingNativeEconomy provider = new RecordingNativeEconomy();
+        EconomyDispatcher dispatcher = new EconomyDispatcher(provider, interceptors, events);
+        Currency wideGems = new SimpleCurrency("gems", "gem", "gems", "G", 2, false);
+        Currency narrowCoins = new SimpleCurrency("coins", "coin", "coins", "$", 0, true);
+
+        assertThatThrownBy(() -> dispatcher.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null,
+                new BigDecimal("1.50"), wideGems, null, null, null, Map.of(), CallerToken.ANONYMOUS)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("scale");
+        EconomyResult accepted = dispatcher.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null,
+                new BigDecimal("1.50"), narrowCoins, null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+
+        assertThat(accepted).isInstanceOf(EconomyResult.Success.class);
+        assertThat(provider.requests()).singleElement().satisfies(received -> {
+            assertThat(received.currency()).isSameAs(RecordingNativeEconomy.COINS);
+            assertThat(received.amount()).isEqualByComparingTo("1.50");
+        });
+    }
+
+    @Test
+    void provider_receives_its_own_Currency_instance() {
+        RecordingNativeEconomy provider = new RecordingNativeEconomy();
+        Economy handle = handleOver(provider);
+        Currency consumerCopy = new SimpleCurrency("gems", "Gem", "Gems", "g", 0, false);
+
+        EconomyResult result = handle.execute(new MutationRequest(MutationRequest.Kind.TRANSFER, ALICE, BOB,
+                new BigDecimal("3"), consumerCopy, null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+
+        assertThat(result).isInstanceOf(EconomyResult.Success.class);
+        assertThat(provider.requests()).singleElement()
+                .satisfies(received -> assertThat(received.currency()).isSameAs(RecordingNativeEconomy.GEMS));
+        assertThat(contexts).hasSize(2)
+                .allSatisfy(context -> assertThat(context.currency()).isSameAs(RecordingNativeEconomy.GEMS));
+        assertThat(events.ofType(EconomyTransactionEvent.class)).hasSize(2)
+                .allSatisfy(event -> assertThat(event.getTransaction().currency()).isSameAs(RecordingNativeEconomy.GEMS));
+    }
+
+    @Test
+    void unknown_currency_id_is_CurrencyNotSupported_or_Unsupported_currency() {
+        RecordingNativeEconomy multi = new RecordingNativeEconomy();
+        ScriptedEconomy single = new ScriptedEconomy();
+        EconomyDispatcher multiDispatcher = new EconomyDispatcher(multi, interceptors, events);
+        EconomyDispatcher singleDispatcher = new EconomyDispatcher(single, interceptors, events);
+
+        EconomyResult onMulti = multiDispatcher.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null,
+                TEN, RUBIES, null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+        EconomyResult onSingle = singleDispatcher.execute(new MutationRequest(MutationRequest.Kind.DEPOSIT, ALICE, null,
+                TEN, RecordingNativeEconomy.GEMS, null, null, null, Map.of(), CallerToken.ANONYMOUS)).join();
+
+        assertThat(onMulti).isEqualTo(new EconomyResult.CurrencyNotSupported(RUBIES));
+        assertThat(onSingle).isEqualTo(new EconomyResult.Unsupported("currency"));
+        assertThat(multi.requests()).isEmpty();
+        assertThat(single.calls()).isEmpty();
+        assertThat(contexts).isEmpty();
+        assertThat(events.ofType(EconomyTransactionEvent.class)).isEmpty();
     }
 
     @Test
