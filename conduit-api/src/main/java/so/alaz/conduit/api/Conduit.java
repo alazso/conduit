@@ -1,6 +1,7 @@
 package so.alaz.conduit.api;
 
 import org.bukkit.OfflinePlayer;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
@@ -101,15 +102,36 @@ public final class Conduit {
     }
 
     /**
-     * Order-insensitive provider consumption; preferred over {@link #getEconomy()}
-     * in {@code onEnable()}.
+     * Run {@code consumer} once with the provider for {@code service}, now if
+     * one is present, otherwise when one becomes present (single-shot). The
+     * handle it receives is never replaced; after its backend leaves it is
+     * retired. Use {@link #subscribeProvider} to keep a current handle.
      *
      * @param service  the service type of interest
      * @param consumer the consumer of the provider
      * @param <T>      the service type
+     * @see ProviderRegistry#whenProviderAvailable(Class, Consumer)
      */
     public static <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer) {
         getRegistry().whenProviderAvailable(service, consumer);
+    }
+
+    /**
+     * Keep {@code consumer} supplied with the current economy handle: it runs
+     * now if a provider is present, and again after every change of the active
+     * provider. The subscription is removed when {@code plugin} is disabled.
+     *
+     * @param service  {@link Economy} or one of its extension interfaces
+     * @param plugin   the subscribing plugin
+     * @param consumer the consumer of each handle
+     * @param <T>      the service type
+     * @throws IllegalStateException if the Conduit runtime is not initialised
+     * @see ProviderRegistry#subscribeProvider(Class, Plugin, Consumer)
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    public static <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin,
+                                                             @NotNull Consumer<T> consumer) {
+        getRegistry().subscribeProvider(service, plugin, consumer);
     }
 
     // --- Convenience surface (experimental) ---------------------------------

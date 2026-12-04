@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.Conduit;
+import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
@@ -18,6 +19,8 @@ import so.alaz.conduit.testing.MockEconomy;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,6 +58,22 @@ class ConduitFacadeConvenienceTest {
     private void registerEconomy() {
         registry.register(MockEconomy.builder().name("Mock").withCurrency("coins", "$", 2).build(),
                 plugin, ServicePriority.Normal);
+    }
+
+    @Test
+    void subscribeProvider_forwards_to_the_registry() {
+        List<Economy> seen = new ArrayList<>();
+        Conduit.subscribeProvider(Economy.class, plugin, seen::add);
+        assertThat(seen).isEmpty();
+
+        registerEconomy();
+
+        assertThat(seen).containsExactly(registry.requireProvider(Economy.class));
+
+        registry.purge(plugin);
+        registerEconomy();
+
+        assertThat(seen).hasSize(1);
     }
 
     @Test

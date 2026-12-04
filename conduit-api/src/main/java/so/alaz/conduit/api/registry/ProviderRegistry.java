@@ -57,9 +57,12 @@ import java.util.function.Consumer;
  *       per change of the active backend, for {@code Economy.class} only, with
  *       handles as payload, and also when the last provider leaves.</li>
  *   <li><b>Purge.</b> When a plugin is disabled, Conduit removes its providers,
- *       its interceptors and its caller token. A
+ *       its interceptors, its provider subscriptions and its caller token. A
  *       {@link #whenProviderAvailable} consumer has no owner and is not
  *       removed; it leaves the registry when it has run.</li>
+ *   <li><b>Subscriptions.</b> {@link #subscribeProvider} keeps a consumer
+ *       supplied with the current handle across provider changes;
+ *       {@link #whenProviderAvailable} runs once.</li>
  * </ol>
  *
  * <h3>Other service types</h3>
@@ -197,6 +200,59 @@ public interface ProviderRegistry {
      * @param <T>      the service type
      */
     <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer);
+
+    /**
+     * Keep {@code consumer} supplied with the current handle for
+     * {@code service}, {@link Economy} or one of its extension interfaces.
+     *
+     * <ul>
+     *   <li><b>First call.</b> If {@link #getProvider(Class)} is present for
+     *       {@code service}, the consumer runs once with that handle, on the
+     *       calling thread before this method returns, unless a delivery is in
+     *       progress on another thread; that thread then delivers it in order,
+     *       possibly after this method has returned.</li>
+     *   <li><b>Later calls.</b> After every
+     *       {@link so.alaz.conduit.api.event.ActiveProviderChangeEvent} the
+     *       consumer runs once with the handle {@link #getProvider(Class)}
+     *       returns after that change. It is not called when the last provider
+     *       leaves or when the new active backend does not implement
+     *       {@code service}; the handle it holds keeps serving its own backend
+     *       until that backend leaves, and is retired then.</li>
+     *   <li><b>Order and threads.</b> Calls to one consumer run one at a time,
+     *       in the order of the changes, and the last call carries the handle of
+     *       the latest change. A call runs after the event of its change has been
+     *       handed to the event publisher; no order relative to the event's
+     *       listeners is promised. Calls run on a thread that is inside
+     *       {@code subscribeProvider}, {@code register}, {@code unregister} or a
+     *       plugin disable; a change made from inside a call is delivered after
+     *       that call returns. The consumer must not block, must not assume the
+     *       server thread, and stores the handle in a {@code volatile} field or
+     *       an {@code AtomicReference}.</li>
+     *   <li><b>Isolation.</b> A consumer that throws is logged with
+     *       {@code plugin}; it never fails a registry call and never stops
+     *       delivery to other consumers.</li>
+     *   <li><b>Removal.</b> The subscription is removed when {@code plugin} is
+     *       disabled, or by {@link #unsubscribeProvider(Consumer)}.</li>
+     * </ul>
+     *
+     * @param service  {@link Economy} or one of its extension interfaces
+     * @param plugin   the subscribing plugin
+     * @param consumer the consumer of each handle
+     * @param <T>      the service type
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin, @NotNull Consumer<T> consumer);
+
+    /**
+     * Remove every subscription of {@code consumer}, compared by identity, for
+     * every service type it was subscribed with. Calling it again has no
+     * effect. No call to the consumer starts after this method returns; a call
+     * already running on another thread completes before it returns.
+     *
+     * @param consumer the consumer passed to {@link #subscribeProvider}
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    void unsubscribeProvider(@NotNull Consumer<?> consumer);
 
     // --- Caller identity &amp; interceptors ---
 

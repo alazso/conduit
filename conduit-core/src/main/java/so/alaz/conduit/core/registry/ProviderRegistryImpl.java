@@ -20,6 +20,8 @@ import so.alaz.conduit.api.registry.ProviderRegistry;
 import so.alaz.conduit.core.economy.DispatchInvocationHandler;
 import so.alaz.conduit.core.events.EventPublisher;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
+import so.alaz.conduit.core.registry.ProviderSubscriptions.Delivery;
+import so.alaz.conduit.core.registry.ProviderSubscriptions.Subscription;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,6 +60,11 @@ import java.util.logging.Logger;
  * failure is logged and never leaves {@code register} or {@code unregister},
  * and the remaining events and consumers still run. A deferred consumer has
  * no owning plugin, so its failure is logged without one.
+ *
+ * <p>Provider subscriptions are delivered through {@link ProviderSubscriptions}:
+ * every change of the active backend is queued under the lock, made ready after
+ * its {@link ActiveProviderChangeEvent} has been handed to the publisher, and
+ * delivered by the thread that drains the queue after the lock is released.
  */
 @ApiStatus.Internal
 public final class ProviderRegistryImpl implements ProviderRegistry {
@@ -91,6 +98,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final EventPublisher events;
     private final InterceptorBus interceptors;
     private final Logger logger;
+    private final ProviderSubscriptions subscriptions;
 
     private long seq;
     private volatile @Nullable String economyProviderOverride;
@@ -109,13 +117,15 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     /**
      * @param events       publisher for registry lifecycle events
      * @param interceptors the shared interceptor bus
-     * @param logger       the logger for event publication and deferred
-     *                     consumer failures
+     * @param logger       the logger for event publication, deferred consumer
+     *                     and subscription failures and for the unmatched
+     *                     override warning
      */
     public ProviderRegistryImpl(@NotNull EventPublisher events, @NotNull InterceptorBus interceptors, @NotNull Logger logger) {
         this.events = events;
         this.interceptors = interceptors;
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.subscriptions = new ProviderSubscriptions(this.logger);
     }
 
     // --- Lookup ---
@@ -264,18 +274,20 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     /**
      * Remove everything {@code plugin} registered: its providers, whose economy
-     * handles are retired as by {@link #unregister(Economy)}, its interceptors
-     * and its caller token. A {@code whenProviderAvailable} consumer has no
-     * owner and is kept.
+     * handles are retired as by {@link #unregister(Economy)}, its interceptors,
+     * its provider subscriptions and its caller token. A
+     * {@code whenProviderAvailable} consumer has no owner and is kept.
      *
      * @param plugin the disabled plugin, compared by identity
      */
     public void purge(@NotNull Plugin plugin) {
         Objects.requireNonNull(plugin, "plugin");
         Batch batch = new Batch();
+        List<Subscription> removed;
         synchronized (lock) {
             Economy before = activeHandle();
             callers.remove(plugin);
+            removed = subscriptions.removeAll(plugin);
             for (Registration r : List.copyOf(registrations)) {
                 if (r.plugin() == plugin) {
                     removeRegistration(r, batch);
@@ -285,6 +297,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
             collect(before, batch);
         }
         interceptors.unregisterAll(plugin);
+        ProviderSubscriptions.retire(removed);
         deliver(batch);
     }
 
@@ -315,6 +328,32 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
             }
         }
         consumer.accept(active);
+    }
+
+    @Override
+    public <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin,
+                                                      @NotNull Consumer<T> consumer) {
+        Objects.requireNonNull(service, "service");
+        Objects.requireNonNull(plugin, "plugin");
+        Objects.requireNonNull(consumer, "consumer");
+        synchronized (lock) {
+            Subscription subscription = subscriptions.add(service, plugin, consumer);
+            T active = resolveActive(service);
+            if (active != null) {
+                subscriptions.enqueueFirst(subscription, active);
+            }
+        }
+        subscriptions.drain();
+    }
+
+    @Override
+    public void unsubscribeProvider(@NotNull Consumer<?> consumer) {
+        Objects.requireNonNull(consumer, "consumer");
+        List<Subscription> removed;
+        synchronized (lock) {
+            removed = subscriptions.remove(consumer);
+        }
+        ProviderSubscriptions.retire(removed);
     }
 
     // --- Caller identity & interceptors ---
@@ -508,17 +547,6 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     /**
-     * Add an {@link ActiveProviderChangeEvent} when the active economy handle
-     * is no longer {@code before}. Always invoked under {@code lock}.
-     */
-    private void collectActiveChange(@Nullable Economy before, List<Event> out) {
-        Economy now = activeHandle();
-        if (now != before) {
-            out.add(new ActiveProviderChangeEvent<>(Economy.class, before, now));
-        }
-    }
-
-    /**
      * Hand every waiting {@code whenProviderAvailable} consumer whose service
      * now resolves to the provider it resolves to, and forget it.
      */
@@ -541,11 +569,16 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
     /**
      * Collect the work a state change leaves for after the lock: the change
-     * event, the {@code whenProviderAvailable} consumers that can now run, and
-     * the unmatched override warning. Always invoked under {@code lock}.
+     * event and the subscription calls of a change of the active backend, the
+     * {@code whenProviderAvailable} consumers that can now run, and the
+     * unmatched override warning. Always invoked under {@code lock}.
      */
     private void collect(@Nullable Economy before, Batch batch) {
-        collectActiveChange(before, batch.events);
+        Economy now = activeHandle();
+        if (now != before) {
+            batch.events.add(new ActiveProviderChangeEvent<>(Economy.class, before, now));
+            batch.delivery = subscriptions.enqueueChange(now);
+        }
         collectPending(batch.deferred);
         batch.warning = overrideWarning();
     }
@@ -566,29 +599,42 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 + active.id() + "' is active by priority.";
     }
 
+    /**
+     * Run the work of a state change after the lock is released: log the
+     * warning, hand the events to the publisher, run the
+     * {@code whenProviderAvailable} consumers, then release the subscription
+     * calls of the change and drain the delivery queue.
+     */
     private void deliver(Batch batch) {
-        if (batch.warning != null) {
-            logger.warning(batch.warning);
-        }
-        for (Event event : batch.events) {
-            try {
-                events.publish(event);
-            } catch (VirtualMachineError error) {
-                throw error;
-            } catch (Throwable failure) {
-                logger.log(Level.WARNING, "Publishing " + event.getEventName() + " failed", failure);
+        try {
+            if (batch.warning != null) {
+                logger.warning(batch.warning);
+            }
+            for (Event event : batch.events) {
+                try {
+                    events.publish(event);
+                } catch (VirtualMachineError error) {
+                    throw error;
+                } catch (Throwable failure) {
+                    logger.log(Level.WARNING, "Publishing " + event.getEventName() + " failed", failure);
+                }
+            }
+            for (DeferredConsumer pendingConsumer : batch.deferred) {
+                try {
+                    pendingConsumer.consumer().accept(pendingConsumer.provider());
+                } catch (VirtualMachineError error) {
+                    throw error;
+                } catch (Throwable failure) {
+                    logger.log(Level.WARNING, "A whenProviderAvailable consumer for "
+                            + pendingConsumer.service().getName() + " threw", failure);
+                }
+            }
+        } finally {
+            if (batch.delivery != null) {
+                batch.delivery.ready();
             }
         }
-        for (DeferredConsumer pendingConsumer : batch.deferred) {
-            try {
-                pendingConsumer.consumer().accept(pendingConsumer.provider());
-            } catch (VirtualMachineError error) {
-                throw error;
-            } catch (Throwable failure) {
-                logger.log(Level.WARNING, "A whenProviderAvailable consumer for "
-                        + pendingConsumer.service().getName() + " threw", failure);
-            }
-        }
+        subscriptions.drain();
     }
 
     /** The work one state change leaves for after the lock is released. */
@@ -596,5 +642,6 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         final List<Event> events = new ArrayList<>();
         final List<DeferredConsumer> deferred = new ArrayList<>();
         @Nullable String warning;
+        @Nullable Delivery delivery;
     }
 }
