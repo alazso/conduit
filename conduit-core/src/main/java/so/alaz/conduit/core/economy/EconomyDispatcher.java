@@ -389,6 +389,7 @@ public final class EconomyDispatcher implements
 
     // --- Shared dispatch ---
 
+    @SuppressWarnings("deprecation")
     private CompletableFuture<EconomyResult> mutate(
             UUID target, BigDecimal amount, Currency currency, TransactionType type, @Nullable String reason,
             Supplier<CompletableFuture<EconomyResult>> op) {
@@ -417,6 +418,7 @@ public final class EconomyDispatcher implements
      * failures of that read are swallowed so they cannot mask a successful
      * transfer.
      */
+    @SuppressWarnings("deprecation")
     private CompletableFuture<EconomyResult> transferInternal(
             UUID from, UUID to, BigDecimal amount, Currency currency, @Nullable String reason,
             Supplier<CompletableFuture<EconomyResult>> op) {

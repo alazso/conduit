@@ -101,6 +101,7 @@ final class DefaultTransactionBuilder implements TransactionBuilder {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public @NotNull CompletableFuture<EconomyResult> execute() {
         Supplier<CompletableFuture<EconomyResult>> op = this::dispatch;
         if (metadata.isEmpty()) {

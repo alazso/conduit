@@ -138,6 +138,7 @@ class EconomyDispatcherExtensionTest {
     }
 
     @Test
+    @SuppressWarnings("deprecation")
     void builder_metadata_is_carried_into_published_event() {
         TransactionContext.supplyWith(Map.of("source", "quest-reward"),
                 () -> dispatcher.deposit(alice, new BigDecimal("5.00"))).join();

@@ -22,7 +22,13 @@ import java.util.function.Supplier;
  * honoured rather than a silent no-op. It lives in {@code conduit-api} (not
  * {@code conduit-core}) so both the default builder and the runtime dispatcher
  * can reference it without the API depending on the runtime.
+ *
+ * @deprecated A provider receives metadata in {@link MutationRequest#metadata()}
+ *             and must not read it from scoped state. In 0.4.x the Conduit
+ *             dispatch layer still reads metadata bound through this class into
+ *             the request it builds for a convenience call.
  */
+@Deprecated(since = "0.4.0")
 @ApiStatus.AvailableSince("1.0.0")
 public final class TransactionContext {
 

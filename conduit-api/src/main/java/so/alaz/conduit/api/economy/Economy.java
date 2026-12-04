@@ -8,12 +8,16 @@ import so.alaz.conduit.api.capability.Capable;
 import so.alaz.conduit.api.capability.RequiresCapability;
 import so.alaz.conduit.api.model.Balance;
 import so.alaz.conduit.api.model.Currency;
+import so.alaz.conduit.api.model.Transaction;
 import so.alaz.conduit.api.result.EconomyResult;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -225,6 +229,113 @@ public interface Economy extends Capable {
      * @see #transfer(UUID, UUID, BigDecimal)
      */
     @NotNull CompletableFuture<EconomyResult> transfer(@NotNull UUID from, @NotNull UUID to, @NotNull BigDecimal amount, @NotNull String reason);
+
+    // --- Single entry point ---
+
+    /**
+     * Perform one money mutation. Every money mutation can be expressed as one
+     * {@link MutationRequest}, and this is the single entry point for it.
+     *
+     * <p>A native provider extends
+     * {@link so.alaz.conduit.api.economy.support.AbstractEconomyProvider} and
+     * implements this method. The default implementation serves a provider that
+     * implements the legacy mutation methods instead, and routes the request to
+     * the legacy method that can carry it:
+     * <ul>
+     *   <li>a request with an {@code operationId} completes with
+     *       {@code Unsupported("idempotency")} without calling the provider. The
+     *       default never calls the {@code *Idempotent} methods of
+     *       {@link TransactionalEconomy}, so a {@code TransactionalEconomy} that
+     *       serves keyed requests implements this method itself;</li>
+     *   <li>a request in the default currency, compared by {@link Currency#id()}
+     *       with {@link #defaultCurrency()}, calls {@link #deposit},
+     *       {@link #withdraw} or {@link #transfer}, the overload with a
+     *       {@code reason} parameter when the request has a reason, or
+     *       {@link #set(UUID, BigDecimal)};</li>
+     *   <li>a request in another currency on a {@link MultiCurrencyEconomy}
+     *       calls the currency overload of {@code deposit}, {@code withdraw} or
+     *       {@code transfer}; a {@code SET} in another currency completes with
+     *       {@code Unsupported("currency")};</li>
+     *   <li>a request in another currency on any other provider completes with
+     *       {@code Unsupported("currency")}.</li>
+     * </ul>
+     *
+     * <p>{@code actor}, {@code reason}, {@code metadata} and {@code caller} never
+     * change the route and never cause {@code Unsupported}. The legacy methods
+     * have no {@code metadata} parameter, so the default drops the metadata, and
+     * it drops the reason on {@code set} and on the currency overloads, which
+     * have no {@code reason} parameter. It never drops the actor: before the
+     * returned future completes, it copies {@code request.actor()} onto every
+     * entry of a returned {@link EconomyResult.Success} whose actor is null, the
+     * primary {@code transaction} included. The copy supplies no id, amount or
+     * balance and never replaces an actor that the provider set.
+     *
+     * @param request the mutation to perform
+     * @return a future resolving the result
+     */
+    @ApiStatus.AvailableSince("1.1.0")
+    default @NotNull CompletableFuture<EconomyResult> execute(@NotNull MutationRequest request) {
+        Objects.requireNonNull(request, "request");
+        return stampActor(routeToLegacyMethod(request), request.actor());
+    }
+
+    private CompletableFuture<EconomyResult> routeToLegacyMethod(MutationRequest request) {
+        if (request.operationId() != null) {
+            return unsupported("idempotency");
+        }
+        UUID account = request.account();
+        UUID counterparty = request.counterparty();
+        BigDecimal amount = request.amount();
+        String reason = request.reason();
+        if (request.currency().id().equals(defaultCurrency().id())) {
+            return switch (request.kind()) {
+                case DEPOSIT -> reason == null ? deposit(account, amount) : deposit(account, amount, reason);
+                case WITHDRAW -> reason == null ? withdraw(account, amount) : withdraw(account, amount, reason);
+                case SET -> set(account, amount);
+                case TRANSFER -> reason == null
+                        ? transfer(account, counterparty, amount)
+                        : transfer(account, counterparty, amount, reason);
+            };
+        }
+        if (!(this instanceof MultiCurrencyEconomy multi)) {
+            return unsupported("currency");
+        }
+        Currency currency = request.currency();
+        return switch (request.kind()) {
+            case DEPOSIT -> multi.deposit(account, amount, currency);
+            case WITHDRAW -> multi.withdraw(account, amount, currency);
+            case TRANSFER -> multi.transfer(account, counterparty, amount, currency);
+            case SET -> unsupported("currency");
+        };
+    }
+
+    private static CompletableFuture<EconomyResult> unsupported(String feature) {
+        return CompletableFuture.completedFuture(new EconomyResult.Unsupported(feature));
+    }
+
+    private static CompletableFuture<EconomyResult> stampActor(CompletableFuture<EconomyResult> future, UUID actor) {
+        if (actor == null || future == null) {
+            return future;
+        }
+        return future.thenApply(result ->
+                result instanceof EconomyResult.Success success ? withActor(success, actor) : result);
+    }
+
+    private static EconomyResult.Success withActor(EconomyResult.Success success, UUID actor) {
+        List<Transaction> entries = success.entries();
+        if (entries.stream().allMatch(entry -> entry.actor() != null)) {
+            return success;
+        }
+        List<Transaction> stamped = new ArrayList<>(entries.size());
+        for (Transaction entry : entries) {
+            stamped.add(entry.actor() != null ? entry : new Transaction(
+                    entry.id(), entry.type(), actor, entry.target(), entry.currency(), entry.amount(),
+                    entry.balanceBefore(), entry.balanceAfter(), entry.reason(), entry.metadata(),
+                    entry.timestamp()));
+        }
+        return new EconomyResult.Success(success.account(), success.currency(), success.newBalance(),
+                stamped.get(0), stamped, success.operationId(), success.replayed());
+    }
 
     // --- Format & Builder ---
 
