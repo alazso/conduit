@@ -90,8 +90,12 @@ public final class ConduitEnderFeePlugin extends JavaPlugin implements Listener 
                     "Currency not supported: " + unsupported.currency().id() + "."));
             case EconomyResult.Rejected rejected -> player.sendMessage(error(
                     "Access denied: " + rejected.reason()));
+            case EconomyResult.Unsupported unsupported -> player.sendMessage(error(
+                    "Not supported by this economy: " + unsupported.feature() + "."));
             case EconomyResult.ProviderError providerError -> player.sendMessage(error(
                     "Economy error: " + providerError.message()));
+            case EconomyResult.Indeterminate indeterminate -> player.sendMessage(error(
+                    "Fee outcome unknown, not retried: " + indeterminate.message()));
         }
     }
 

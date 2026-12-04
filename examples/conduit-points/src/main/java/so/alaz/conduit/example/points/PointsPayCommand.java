@@ -88,8 +88,12 @@ final class PointsPayCommand extends Command {
                     ConduitPointsPlugin.error("Currency not supported: " + unsupported.currency().id() + "."));
             case EconomyResult.Rejected rejected -> payer.sendMessage(
                     ConduitPointsPlugin.error("Payment blocked: " + rejected.reason()));
+            case EconomyResult.Unsupported unsupported -> payer.sendMessage(
+                    ConduitPointsPlugin.error("Not supported by this economy: " + unsupported.feature() + "."));
             case EconomyResult.ProviderError providerError -> payer.sendMessage(
                     ConduitPointsPlugin.error("Provider error: " + providerError.message()));
+            case EconomyResult.Indeterminate indeterminate -> payer.sendMessage(
+                    ConduitPointsPlugin.error("Payment outcome unknown, not retried: " + indeterminate.message()));
         }
     }
 }

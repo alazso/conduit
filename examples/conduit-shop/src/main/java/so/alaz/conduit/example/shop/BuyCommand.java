@@ -72,8 +72,12 @@ final class BuyCommand extends Command {
                     "Currency not supported: " + unsupported.currency().id() + "."));
             case EconomyResult.Rejected rejected -> buyer.sendMessage(ConduitShopPlugin.error(
                     "Purchase blocked: " + rejected.reason()));
+            case EconomyResult.Unsupported unsupported -> buyer.sendMessage(ConduitShopPlugin.error(
+                    "Not supported by " + economy.getName() + ": " + unsupported.feature() + "."));
             case EconomyResult.ProviderError providerError -> buyer.sendMessage(ConduitShopPlugin.error(
                     "Economy error: " + providerError.message()));
+            case EconomyResult.Indeterminate indeterminate -> buyer.sendMessage(ConduitShopPlugin.error(
+                    "Purchase outcome unknown, not retried: " + indeterminate.message()));
         }
     }
 

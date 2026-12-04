@@ -11,6 +11,7 @@ import org.jetbrains.annotations.NotNull;
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.registry.ProviderInfo;
+import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.ConduitPlugin;
 import so.alaz.conduit.core.economy.AmountValidator;
 import so.alaz.conduit.core.scheduler.SchedulerAdapter;
@@ -187,7 +188,7 @@ public final class ConduitCommand extends Command {
     }
 
     private void reportMutation(CommandSender sender, Economy economy,
-                                java.util.concurrent.CompletableFuture<so.alaz.conduit.api.result.EconomyResult> future,
+                                java.util.concurrent.CompletableFuture<EconomyResult> future,
                                 String label) {
         SchedulerAdapter scheduler = plugin.scheduler();
         future.whenComplete((result, throwable) -> scheduler.runGlobal(() -> {
@@ -197,6 +198,9 @@ public final class ConduitCommand extends Command {
             }
             if (result.isSuccess()) {
                 send(sender, "OK: " + label, NamedTextColor.GREEN);
+            } else if (result instanceof EconomyResult.Indeterminate
+                    || result instanceof EconomyResult.Unsupported) {
+                send(sender, result.describe() + ": " + label, NamedTextColor.YELLOW);
             } else {
                 send(sender, "Failed (" + result.getClass().getSimpleName() + "): " + label, NamedTextColor.YELLOW);
             }
