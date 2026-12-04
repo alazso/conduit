@@ -27,13 +27,21 @@ import java.util.function.Supplier;
  *
  * <p>EssentialsX is single-currency and exposes no first-class bank, history,
  * or idempotency API, so this bridge implements only the base economy contract.
- * EssentialsX operations are blocking, so every method is dispatched onto the
- * supplied {@link Executor} (an async worker in production).
+ * EssentialsX operations are blocking, so every method is dispatched onto an
+ * {@link Executor}: reads onto the read executor (an async worker in
+ * production), balance changes onto the write executor.
  *
- * <p>EssentialsX has no transactional API, so each balance change is a
- * read-modify-write serialized per account via {@link AccountLocks}; transfers
- * lock both endpoints and roll back the debit if the credit fails, so a partial
- * failure cannot destroy money. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
+ * <p>EssentialsX has no transactional API and no atomic balance update, so each
+ * balance change is a read-modify-write. EssentialsX applies its own changes
+ * ({@code /pay}, {@code /eco}, and Vault consumers that call from the main
+ * thread) on the server main thread, and in production the write executor is a
+ * {@link HostThreadExecutor} on that thread, so a change of the bridge and a
+ * change made there never interleave and neither overwrites the other. A change
+ * another plugin makes on a different thread is not serialised by EssentialsX
+ * itself and can still race with any writer. Changes of the bridge are also
+ * serialised per account via {@link AccountLocks}; transfers lock both
+ * endpoints and roll back the debit if the credit fails, so a partial failure
+ * cannot destroy money. {@link Capability#ECONOMY_OFFLINE_PLAYERS} is
  * honoured for offline players that already have an EssentialsX account;
  * operations targeting a never-seen UUID resolve to
  * {@link EconomyResult.AccountNotFound} rather than throwing. The bridge never
@@ -56,17 +64,33 @@ import java.util.function.Supplier;
 public final class EssentialsXEconomy implements Economy {
 
     private final EssentialsEconomyBackend backend;
-    private final Executor executor;
+    private final Executor reads;
+    private final Executor writes;
     private final Currency currency;
     private final AccountLocks locks = new AccountLocks();
 
     /**
+     * Create a bridge that runs reads and balance changes on one executor.
+     *
      * @param backend  the EssentialsX seam
-     * @param executor the executor blocking calls are dispatched onto
+     * @param executor the executor every blocking call is dispatched onto
      */
     public EssentialsXEconomy(@NotNull EssentialsEconomyBackend backend, @NotNull Executor executor) {
+        this(backend, executor, executor);
+    }
+
+    /**
+     * @param backend the EssentialsX seam
+     * @param reads   the executor balance and account reads are dispatched onto
+     * @param writes  the executor balance changes are dispatched onto; a host
+     *                change made on a thread other than the one this executor
+     *                runs on can land between a read and a write of the bridge
+     */
+    public EssentialsXEconomy(@NotNull EssentialsEconomyBackend backend, @NotNull Executor reads,
+                              @NotNull Executor writes) {
         this.backend = backend;
-        this.executor = executor;
+        this.reads = reads;
+        this.writes = writes;
         this.currency = new SimpleCurrency("essentials", "money", "money",
                 backend.currencySymbol(), backend.fractionalDigits(), true);
     }
@@ -160,7 +184,7 @@ public final class EssentialsXEconomy implements Economy {
     }
 
     private CompletableFuture<EconomyResult> depositInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        return async(() -> locks.withLock(uuid, () -> {
+        return write(() -> locks.withLock(uuid, () -> {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
@@ -186,7 +210,7 @@ public final class EssentialsXEconomy implements Economy {
     }
 
     private CompletableFuture<EconomyResult> withdrawInternal(UUID uuid, BigDecimal amount, @Nullable String reason) {
-        return async(() -> locks.withLock(uuid, () -> {
+        return write(() -> locks.withLock(uuid, () -> {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
@@ -208,7 +232,7 @@ public final class EssentialsXEconomy implements Economy {
 
     @Override
     public @NotNull CompletableFuture<EconomyResult> set(@NotNull UUID uuid, @NotNull BigDecimal amount) {
-        return async(() -> locks.withLock(uuid, () -> {
+        return write(() -> locks.withLock(uuid, () -> {
             if (!backend.hasAccount(uuid)) {
                 return new EconomyResult.AccountNotFound(uuid);
             }
@@ -235,7 +259,7 @@ public final class EssentialsXEconomy implements Economy {
         if (from.equals(to)) {
             throw new IllegalArgumentException("Cannot transfer from an account to itself: " + from);
         }
-        return async(() -> locks.withLocks(from, to, () -> {
+        return write(() -> locks.withLocks(from, to, () -> {
             if (!backend.hasAccount(from)) {
                 return new EconomyResult.AccountNotFound(from);
             }
@@ -298,7 +322,11 @@ public final class EssentialsXEconomy implements Economy {
     }
 
     private <T> CompletableFuture<T> async(Supplier<T> work) {
-        return CompletableFuture.supplyAsync(work, executor);
+        return CompletableFuture.supplyAsync(work, reads);
+    }
+
+    private CompletableFuture<EconomyResult> write(Supplier<EconomyResult> work) {
+        return CompletableFuture.supplyAsync(work, writes);
     }
 
     private EconomyResult.Success success(UUID account, BigDecimal newBalance, @Nullable Transaction txn) {

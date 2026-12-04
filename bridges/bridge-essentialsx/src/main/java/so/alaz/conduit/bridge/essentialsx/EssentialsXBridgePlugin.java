@@ -37,8 +37,10 @@ public final class EssentialsXBridgePlugin extends JavaPlugin {
             return;
         }
 
-        Executor asyncExecutor = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
-        this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), asyncExecutor);
+        Executor reads = task -> getServer().getAsyncScheduler().runNow(this, scheduled -> task.run());
+        Executor writes = new HostThreadExecutor(getServer()::isPrimaryThread,
+                task -> getServer().getGlobalRegionScheduler().execute(this, task));
+        this.economy = new EssentialsXEconomy(new EssentialsXBackend(essentials), reads, writes);
 
         Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
         getComponentLogger().info(Component.text(
