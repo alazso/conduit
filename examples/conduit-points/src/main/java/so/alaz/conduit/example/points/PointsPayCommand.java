@@ -18,6 +18,10 @@ import java.util.Optional;
  * amount that is not greater than zero is refused before any economy call, and
  * the handle refuses a non-integer amount because the points currency permits
  * zero decimal places.
+ *
+ * <p>The transfer is built with {@link Economy#transaction()}: one request
+ * carries the sender as the actor and the reason, and reaches the provider with
+ * this plugin's caller token.
  */
 final class PointsPayCommand extends Command {
 
@@ -71,7 +75,11 @@ final class PointsPayCommand extends Command {
         Economy eco = handle.get();
         try {
             CallerToken.runWith(plugin.callerToken(), () ->
-                    eco.transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                    eco.transaction()
+                            .transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                            .actor(payer.getUniqueId())
+                            .reason("Points sent to " + target.getName())
+                            .execute()
                             .thenAccept(result -> report(payer, target, eco, amount, result))
                             .exceptionally(throwable -> {
                                 payer.sendMessage(ConduitPointsPlugin.error("Transfer failed: " + throwable.getMessage()));

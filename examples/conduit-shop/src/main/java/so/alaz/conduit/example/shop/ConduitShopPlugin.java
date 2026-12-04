@@ -8,7 +8,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.caller.CallerToken;
 import so.alaz.conduit.api.economy.Economy;
-import so.alaz.conduit.api.registry.ProviderInfo;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -20,15 +19,25 @@ import java.util.Optional;
  *
  * <p>The server may have several registered providers (e.g. the
  * {@code conduit-economy} dollars provider and the {@code conduit-points} points
- * provider). The owner pins one by its registered name in {@code config.yml}
- * ({@code economy: ConduitExamplePoints}); leaving it blank/{@code auto} follows
- * whichever provider Conduit resolves as active.
+ * provider). The owner pins one by its provider id in {@code config.yml}
+ * ({@code economy: ConduitExamplePoints}); leaving it blank or {@code auto}
+ * follows whichever provider Conduit resolves as active.
+ *
+ * <p>The handle of the active provider is kept current by
+ * {@link Conduit#subscribeProvider(Class, org.bukkit.plugin.Plugin, java.util.function.Consumer)}:
+ * the subscription stores it now and again after every change of the active
+ * provider, and the registry removes the subscription when this plugin is
+ * disabled. A pinned provider is resolved by id per command.
  *
  * <ul>
- *   <li>{@code /economies} — list registered economies (so the owner knows the
- *       valid names) and show which one this shop is currently using.</li>
- *   <li>{@code /buy} — buy one item, paying in the configured economy.</li>
+ *   <li>{@code /economies}: list registered economies (so the owner knows the
+ *       valid ids) and show which one this shop is currently using.</li>
+ *   <li>{@code /buy}: buy one item, paying in the configured economy.</li>
  * </ul>
+ *
+ * <p>The plugin is compiled against contract 1.1, so {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the plugin.
  */
 public final class ConduitShopPlugin extends JavaPlugin {
 
@@ -37,57 +46,63 @@ public final class ConduitShopPlugin extends JavaPlugin {
 
     private static final String CONFIG_KEY = "economy";
 
-    private CallerToken callerToken;
+    private volatile CallerToken callerToken;
+    private volatile Economy activeEconomy;
 
     @Override
     public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getSLF4JLogger().error("Conduit 0.4.0 or later (contract 1.1) is required; the shop is disabled.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         saveDefaultConfig();
         this.callerToken = Conduit.getRegistry().registerCaller(this);
+        Conduit.subscribeProvider(Economy.class, this, handle -> this.activeEconomy = handle);
         getServer().getCommandMap().register("conduitshop", new EconomiesCommand(this));
         getServer().getCommandMap().register("conduitshop", new BuyCommand(this));
         getSLF4JLogger().info("Conduit shop ready; configured economy = '{}'.", configuredEconomyName());
     }
 
     /**
-     * @return the raw economy name the owner configured, or an empty string for auto
+     * @return the raw economy id the owner configured, or an empty string for auto
      */
     String configuredEconomyName() {
         return getConfig().getString(CONFIG_KEY, "").trim();
     }
 
     /**
-     * Resolve the economy this shop should charge against, honouring the owner's
-     * configuration. Resolution is done lazily (per command) rather than cached at
-     * enable, so it is immune to plugin load order: by the time a player buys,
-     * every provider is registered.
+     * @return the handle of the active provider the subscription last
+     *         delivered, or empty before any provider has registered
+     */
+    Optional<Economy> activeEconomy() {
+        return Optional.ofNullable(activeEconomy);
+    }
+
+    /**
+     * Resolve the economy this shop should charge against, honouring the
+     * owner's configuration. A pinned id is resolved per command with
+     * {@code getProvider(String)}, so plugin load order does not matter.
      *
-     * <p>The registry returns dispatch-decorated handles, so the returned economy
-     * already routes through Conduit's validation/interceptors/events — callers
-     * operate on it directly.
-     *
-     * @return the configured provider, the active provider as a fallback, or empty
-     *         if nothing is registered at all
+     * @return the handle of the configured provider, the active provider's
+     *         handle as a fallback, or empty if no provider has registered
      */
     Optional<Economy> resolveConfiguredEconomy() {
-        ProviderInfo<Economy> info = Conduit.getRegistry().getProviderInfo(Economy.class);
-        if (info.allProviders().isEmpty()) {
-            return Optional.empty();
-        }
         String configured = configuredEconomyName();
         if (configured.isEmpty() || configured.equalsIgnoreCase("auto")) {
-            return info.activeProvider();
+            return activeEconomy();
         }
-        Optional<Economy> match = info.allProviders().stream()
-                .filter(economy -> economy.getName().equalsIgnoreCase(configured))
-                .findFirst();
+        Optional<Economy> match = Conduit.getRegistry().getProvider(configured);
         if (match.isEmpty()) {
             getSLF4JLogger().warn(
                     "Configured economy '{}' is not registered; falling back to active provider '{}'. "
-                            + "Valid names: {}",
+                            + "Valid ids: {}",
                     configured,
-                    info.activeProvider().map(Economy::getName).orElse("none"),
-                    info.allProviders().stream().map(Economy::getName).toList());
-            return info.activeProvider();
+                    activeEconomy().map(Economy::getName).orElse("none"),
+                    Conduit.getRegistry().getProviders(Economy.class).stream().map(Economy::getName).toList());
+            return activeEconomy();
         }
         return match;
     }

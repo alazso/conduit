@@ -17,6 +17,10 @@ import java.util.Optional;
  * this plugin's own economy, through the handle of its own provider, keeping its
  * balances independent of any other registered economy. An amount that is not
  * greater than zero is refused before any economy call.
+ *
+ * <p>The transfer is built with {@link Economy#transaction()}: one request
+ * carries the payer as the actor and the reason, and reaches the provider with
+ * this plugin's caller token.
  */
 final class PayCommand extends Command {
 
@@ -70,7 +74,11 @@ final class PayCommand extends Command {
         Economy eco = handle.get();
         try {
             CallerToken.runWith(plugin.callerToken(), () ->
-                    eco.transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                    eco.transaction()
+                            .transfer(payer.getUniqueId(), target.getUniqueId(), amount)
+                            .actor(payer.getUniqueId())
+                            .reason("Payment to " + target.getName())
+                            .execute()
                             .thenAccept(result -> report(payer, target, eco, amount, result))
                             .exceptionally(throwable -> {
                                 payer.sendMessage(ConduitEconomyPlugin.error("Transfer failed: " + throwable.getMessage()));

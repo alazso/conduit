@@ -61,6 +61,11 @@ public final class InMemoryEconomy implements Economy {
     }
 
     @Override
+    public @NotNull String requiredApiVersion() {
+        return "1.1";
+    }
+
+    @Override
     public @NotNull Set<Capability> capabilities() {
         return EnumSet.of(Capability.ECONOMY_OFFLINE_PLAYERS, Capability.ECONOMY_FRACTIONAL_BALANCES, Capability.ECONOMY_PREFLIGHT);
     }

@@ -36,6 +36,12 @@ import java.util.UUID;
  * priority. The handle runs every call through Conduit's validation,
  * interceptors and events.
  *
+ * <p>The plugin is compiled against contract 1.1. {@link #onEnable()} first
+ * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
+ * a {@link LinkageError} there disables the plugin before any 1.1 type is used.
+ * Registering the provider is the last step of {@code onEnable} and
+ * unregistering it the first step of {@code onDisable}.
+ *
  * <p>Balances are in-memory only and reset on restart: it is a disposable
  * harness for verifying Conduit on a development server.
  */
@@ -44,26 +50,33 @@ public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
     /** Starting balance granted to brand-new accounts on first join. */
     static final BigDecimal STARTING_BALANCE = new BigDecimal("250.00");
 
-    private InMemoryEconomy economy;
-    private CallerToken callerToken;
+    private volatile InMemoryEconomy economy;
+    private volatile CallerToken callerToken;
 
     @Override
     public void onEnable() {
-        this.economy = new InMemoryEconomy();
-        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getSLF4JLogger().error("Conduit 0.4.0 or later (contract 1.1) is required; the example economy will not register.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         this.callerToken = Conduit.getRegistry().registerCaller(this);
-
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getCommandMap().register("conduiteco", new WalletCommand(this));
         getServer().getCommandMap().register("conduiteco", new PayCommand(this));
 
-        getSLF4JLogger().info("Example economy provider registered with Conduit; /wallet and /pay ready.");
+        this.economy = new InMemoryEconomy();
+        getSLF4JLogger().info("Registering the example economy provider with Conduit; /wallet and /pay ready.");
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
     }
 
     @Override
     public void onDisable() {
-        if (economy != null) {
-            Conduit.getRegistry().unregister(economy);
+        InMemoryEconomy own = economy;
+        if (own != null) {
+            Conduit.getRegistry().unregister(own);
         }
     }
 
