@@ -133,6 +133,41 @@ class PlayerPointsEconomyIntegrityTest {
     }
 
     @Test
+    void amount_beyond_int_range_is_Rejected() {
+        UUID account = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        backend.give(account, 100);
+        Economy economy = new PlayerPointsEconomy(backend, Runnable::run);
+        BigDecimal beyond = BigDecimal.valueOf(Integer.MAX_VALUE).add(BigDecimal.ONE);
+
+        assertThat(List.of(
+                economy.deposit(account, beyond).join(),
+                economy.withdraw(account, beyond).join(),
+                economy.set(account, beyond).join(),
+                economy.transfer(account, UUID.randomUUID(), beyond).join()))
+                .allSatisfy(result -> assertThat(result).isInstanceOfSatisfying(EconomyResult.Rejected.class,
+                        rejected -> {
+                            assertThat(rejected.code()).isEqualTo("playerpoints:out_of_range");
+                            assertThat(rejected.reason()).contains(String.valueOf(Integer.MAX_VALUE));
+                        }));
+        assertThat(backend.look(account)).isEqualTo(100);
+    }
+
+    @Test
+    void five_point_zero_is_accepted() {
+        UUID account = UUID.randomUUID();
+        FakePlayerPointsBackend backend = new FakePlayerPointsBackend();
+        Economy raw = new PlayerPointsEconomy(backend, Runnable::run);
+        Economy dispatched = new EconomyDispatcher(raw, new InterceptorBus(), event -> { });
+
+        assertThat(dispatched.deposit(account, new BigDecimal("5.0")).join())
+                .isInstanceOfSatisfying(EconomyResult.Success.class,
+                        success -> assertThat(success.newBalance()).isEqualByComparingTo("5"));
+        assertThat(raw.deposit(account, new BigDecimal("5.0")).join()).isInstanceOf(EconomyResult.Success.class);
+        assertThat(backend.look(account)).isEqualTo(10);
+    }
+
+    @Test
     void concurrent_withdrawals_never_overdraw() throws Exception {
         UUID account = UUID.randomUUID();
         FakePlayerPointsBackend backend = new FakePlayerPointsBackend();

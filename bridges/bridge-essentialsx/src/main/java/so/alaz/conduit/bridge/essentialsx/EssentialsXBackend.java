@@ -13,7 +13,13 @@ import java.util.UUID;
  * Production {@link EssentialsEconomyBackend} backed by the EssentialsX economy
  * API ({@link com.earth2me.essentials.api.Economy} UUID methods).
  *
- * <p>Checked EssentialsX exceptions surface as {@link EssentialsBackendException}.
+ * <p>Checked EssentialsX exceptions surface as {@link EssentialsBackendException}
+ * and its subclasses. EssentialsX refuses a balance below {@code min-money}, or
+ * a negative one without {@code essentials.eco.loan}, before it writes anything.
+ * It fires {@code UserBalanceUpdateEvent}, whose listeners may change the new
+ * balance, and writes a selected economy layer before it enforces
+ * {@code max-money}, so a {@link MaxMoneyException} from EssentialsX may follow
+ * a write.
  */
 public final class EssentialsXBackend implements EssentialsEconomyBackend {
 
@@ -47,24 +53,24 @@ public final class EssentialsXBackend implements EssentialsEconomyBackend {
         // With disable-eco set, EssentialsX returns from a balance change without
         // writing and without throwing. The setting is re-read on an EssentialsX reload.
         if (economyDisabled()) {
-            throw new EssentialsBackendException("EssentialsX economy is disabled (disable-eco: true); the balance of "
+            throw new EssentialsEconomyDisabledException("EssentialsX economy is disabled (disable-eco: true); the balance of "
                     + uuid + " is unchanged", null);
         }
-        // EssentialsX fires UserBalanceUpdateEvent and writes the selected economy
-        // layer before it enforces max-money, so the limit is checked before the call.
         BigDecimal max = maxBalance();
         if (balance.compareTo(max) > 0) {
             throw new EssentialsMaxMoneyException(maxMoneyMessage(uuid, balance, max), null);
         }
         try {
             Economy.setMoney(uuid, balance);
-        } catch (MaxMoneyException e) {
-            throw new EssentialsMaxMoneyException(maxMoneyMessage(uuid, balance, max), e);
         } catch (NoLoanPermittedException e) {
             throw new EssentialsMinMoneyException("EssentialsX refuses a balance of " + balance.toPlainString()
                     + " for " + uuid + ": below min-money, or negative without essentials.eco.loan", e);
+        } catch (MaxMoneyException e) {
+            throw new EssentialsWriteFailedException(maxMoneyMessage(uuid, balance, max)
+                    + " after a balance event; a selected economy layer may already hold the new balance", e);
         } catch (Exception e) {
-            throw new EssentialsBackendException("Failed to set EssentialsX balance for " + uuid, e);
+            throw new EssentialsWriteFailedException("Failed to set EssentialsX balance for " + uuid
+                    + "; the write may have been applied", e);
         }
     }
 

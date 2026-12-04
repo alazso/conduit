@@ -14,6 +14,7 @@ import so.alaz.conduit.core.interceptor.InterceptorBus;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -90,12 +91,13 @@ class PlayerPointsEconomyLifecycleTest {
     }
 
     @Test
-    void vetoed_changes_are_ProviderError_with_no_event_and_no_balance_change() {
+    void refused_give_take_set_are_Rejected_with_playerpoints_code() {
         backend.vetoChanges();
+        String prefix = economy.getName().toLowerCase(Locale.ROOT) + ":";
 
-        assertThat(settled(economy.deposit(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(economy.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(economy.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertRejected(settled(economy.deposit(alice, TEN)), "playerpoints:give_refused", prefix);
+        assertRejected(settled(economy.withdraw(alice, TEN)), "playerpoints:take_refused", prefix);
+        assertRejected(settled(economy.set(alice, TEN)), "playerpoints:set_refused", prefix);
         assertThat(settled(economy.transfer(alice, bob, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
 
         assertThat(backend.look(alice)).isEqualTo(75);
@@ -104,7 +106,7 @@ class PlayerPointsEconomyLifecycleTest {
     }
 
     @Test
-    void throwing_changes_are_ProviderError_with_no_event() {
+    void throwing_give_take_set_are_Indeterminate() {
         FakePlayerPointsBackend throwing = new FakePlayerPointsBackend() {
             @Override
             public boolean give(@NotNull UUID uuid, int amount) {
@@ -128,10 +130,9 @@ class PlayerPointsEconomyLifecycleTest {
         };
         Economy failing = dispatched(throwing);
 
-        assertThat(settled(failing.deposit(alice, TEN))).isInstanceOfSatisfying(EconomyResult.ProviderError.class,
-                error -> assertThat(error.cause()).isInstanceOf(PlayerPointsBackendException.class));
-        assertThat(settled(failing.withdraw(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
-        assertThat(settled(failing.set(alice, TEN))).isInstanceOf(EconomyResult.ProviderError.class);
+        assertIndeterminate(settled(failing.deposit(alice, TEN)));
+        assertIndeterminate(settled(failing.withdraw(alice, TEN)));
+        assertIndeterminate(settled(failing.set(alice, TEN)));
         assertThat(events).isEmpty();
     }
 
@@ -153,6 +154,20 @@ class PlayerPointsEconomyLifecycleTest {
 
     private Economy dispatched(PlayerPointsBackend target) {
         return new EconomyDispatcher(new PlayerPointsEconomy(target, Runnable::run), new InterceptorBus(), events::add);
+    }
+
+    private static void assertRejected(EconomyResult result, String code, String prefix) {
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Rejected.class, rejected -> assertThat(rejected.code())
+                .isEqualTo(code)
+                .startsWith(prefix)
+                .isEqualTo(code.toLowerCase(Locale.ROOT)));
+    }
+
+    private static void assertIndeterminate(EconomyResult result) {
+        assertThat(result).isInstanceOfSatisfying(EconomyResult.Indeterminate.class, unknown -> {
+            assertThat(unknown.operationId()).isNull();
+            assertThat(unknown.cause()).isInstanceOf(PlayerPointsBackendException.class);
+        });
     }
 
     private static EconomyResult settled(CompletableFuture<EconomyResult> future) {

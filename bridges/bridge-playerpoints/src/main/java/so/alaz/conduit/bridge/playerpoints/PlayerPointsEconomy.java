@@ -48,11 +48,17 @@ import java.util.function.Supplier;
  * against a never-seen UUID succeed rather than resolving to
  * {@link EconomyResult.AccountNotFound}.
  *
- * <p>A change PlayerPoints refuses or fails resolves to
- * {@link EconomyResult.ProviderError}; an exception thrown by a backend balance read
- * completes the future exceptionally. The live PlayerPoints API reports a failed
- * database read as {@code 0} instead of throwing (see
- * {@link PlayerPointsBackendImpl}).
+ * <p>A change PlayerPoints refuses (any plugin can cancel a PlayerPoints change
+ * event) leaves the points unchanged and resolves to
+ * {@link EconomyResult.Rejected} with the code
+ * {@code playerpoints:give_refused}, {@code playerpoints:take_refused} or
+ * {@code playerpoints:set_refused}. An amount that does not fit in an
+ * {@code int} is {@code Rejected} with {@code playerpoints:out_of_range}
+ * before PlayerPoints is called. A deposit, withdrawal or set that throws may
+ * have been applied and resolves to {@link EconomyResult.Indeterminate}. An exception thrown by a
+ * backend balance read completes the future exceptionally. The live
+ * PlayerPoints API reports a failed database read as {@code 0} instead of
+ * throwing (see {@link PlayerPointsBackendImpl}).
  *
  * <p>PlayerPoints has no call to create, delete or name an account, so
  * {@link #createAccount(UUID)}, {@link #deleteAccount(UUID)} and
@@ -61,6 +67,11 @@ import java.util.function.Supplier;
  * when the backend reports it as existing and an empty set otherwise.
  */
 public final class PlayerPointsEconomy implements Economy {
+
+    private static final String GIVE_REFUSED = "playerpoints:give_refused";
+    private static final String TAKE_REFUSED = "playerpoints:take_refused";
+    private static final String SET_REFUSED = "playerpoints:set_refused";
+    private static final String OUT_OF_RANGE = "playerpoints:out_of_range";
 
     private final PlayerPointsBackend backend;
     private final Executor executor;
@@ -168,10 +179,10 @@ public final class PlayerPointsEconomy implements Economy {
             BigDecimal before = balanceOf(uuid);
             try {
                 if (!backend.give(uuid, points)) {
-                    return new EconomyResult.ProviderError("PlayerPoints rejected the deposit for " + uuid, null);
+                    return new EconomyResult.Rejected(GIVE_REFUSED, "PlayerPoints refused the deposit for " + uuid);
                 }
             } catch (RuntimeException failure) {
-                return new EconomyResult.ProviderError("PlayerPoints deposit for " + uuid + " failed", failure);
+                return mayHaveApplied("deposit for " + uuid, failure);
             }
             BigDecimal after = balanceOf(uuid);
             return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
@@ -203,10 +214,10 @@ public final class PlayerPointsEconomy implements Economy {
             }
             try {
                 if (!backend.take(uuid, points)) {
-                    return new EconomyResult.ProviderError("PlayerPoints rejected the withdrawal for " + uuid, null);
+                    return new EconomyResult.Rejected(TAKE_REFUSED, "PlayerPoints refused the withdrawal for " + uuid);
                 }
             } catch (RuntimeException failure) {
-                return new EconomyResult.ProviderError("PlayerPoints withdrawal for " + uuid + " failed", failure);
+                return mayHaveApplied("withdrawal for " + uuid, failure);
             }
             BigDecimal after = balanceOf(uuid);
             return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
@@ -226,10 +237,10 @@ public final class PlayerPointsEconomy implements Economy {
             BigDecimal before = balanceOf(uuid);
             try {
                 if (!backend.set(uuid, points)) {
-                    return new EconomyResult.ProviderError("PlayerPoints rejected the balance set for " + uuid, null);
+                    return new EconomyResult.Rejected(SET_REFUSED, "PlayerPoints refused the balance set for " + uuid);
                 }
             } catch (RuntimeException failure) {
-                return new EconomyResult.ProviderError("PlayerPoints balance set for " + uuid + " failed", failure);
+                return mayHaveApplied("balance set for " + uuid, failure);
             }
             BigDecimal after = balanceOf(uuid);
             return success(uuid, after,
@@ -298,10 +309,14 @@ public final class PlayerPointsEconomy implements Economy {
         }
     }
 
-    private EconomyResult overflow(BigDecimal amount) {
-        return new EconomyResult.ProviderError(
-                "PlayerPoints supports whole-number amounts up to " + Integer.MAX_VALUE + "; got " + amount.toPlainString(),
-                null);
+    private static EconomyResult overflow(BigDecimal amount) {
+        return new EconomyResult.Rejected(OUT_OF_RANGE,
+                "PlayerPoints supports whole-number amounts up to " + Integer.MAX_VALUE + "; got " + amount.toPlainString());
+    }
+
+    private static EconomyResult mayHaveApplied(String operation, RuntimeException failure) {
+        return new EconomyResult.Indeterminate(null,
+                "PlayerPoints failed the " + operation + " and may have applied it: " + failure.getMessage(), failure);
     }
 
     private static CompletableFuture<EconomyResult> unsupported(String feature) {

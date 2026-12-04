@@ -28,13 +28,21 @@ public interface EssentialsEconomyBackend {
     @NotNull BigDecimal balance(@NotNull UUID uuid);
 
     /**
-     * Set the absolute balance. A refused write leaves the balance unchanged.
+     * Set the absolute balance.
      *
      * @param uuid    account owner
      * @param balance the new balance
-     * @throws EssentialsMaxMoneyException if the balance is above the host maximum
-     * @throws EssentialsMinMoneyException if the balance is below the host minimum
-     * @throws EssentialsBackendException  if the host fails the write for any other reason
+     * @throws EssentialsMaxMoneyException        if the balance is above the host
+     *                                            maximum; nothing is written
+     * @throws EssentialsMinMoneyException        if the balance is below the host
+     *                                            minimum; nothing is written
+     * @throws EssentialsEconomyDisabledException if the host economy is disabled;
+     *                                            nothing is written
+     * @throws EssentialsWriteFailedException     if the host fails the write after
+     *                                            it may have applied it
+     * @throws EssentialsBackendException         if a host setting the write
+     *                                            depends on cannot be read;
+     *                                            nothing is written
      */
     void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance);
 

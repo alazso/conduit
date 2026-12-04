@@ -76,7 +76,7 @@ class FakeEssentialsBackend implements EssentialsEconomyBackend {
     public void setBalance(@NotNull UUID uuid, @NotNull BigDecimal balance) {
         writeAttempts.incrementAndGet();
         if (economyDisabled) {
-            throw new EssentialsBackendException("EssentialsX economy is disabled (disable-eco: true); the balance of "
+            throw new EssentialsEconomyDisabledException("EssentialsX economy is disabled (disable-eco: true); the balance of "
                     + uuid + " is unchanged", null);
         }
         if (balance.compareTo(maxBalance) > 0) {

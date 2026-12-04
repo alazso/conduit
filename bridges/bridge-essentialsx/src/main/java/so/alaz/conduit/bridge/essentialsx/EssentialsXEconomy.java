@@ -48,11 +48,18 @@ import java.util.function.Supplier;
  * creates an account: a credit or a set for a UUID the host does not know is
  * {@code AccountNotFound} too.
  *
- * <p>A write the host refuses resolves to a result and leaves the balance
- * unchanged: a withdrawal refused for the host minimum balance is
- * {@link EconomyResult.InsufficientFunds}, every other refused write is
- * {@link EconomyResult.ProviderError} with the host limit in its message. A
- * failed balance read completes the future exceptionally.
+ * <p>A write the host refuses before writing resolves to a result and leaves
+ * the balance unchanged. A balance above {@code max-money} is
+ * {@link EconomyResult.Rejected} with the code {@code essentialsx:max_money}, and a
+ * write while the host economy is disabled is {@code Rejected} with
+ * {@code essentialsx:economy_disabled}. A balance below {@code min-money}, or a negative
+ * one without {@code essentials.eco.loan}, is
+ * {@link EconomyResult.InsufficientFunds} for a withdrawal or a transfer debit
+ * and {@code Rejected} with {@code essentialsx:min_money} for a deposit or a set. A host
+ * setting that cannot be read is {@link EconomyResult.ProviderError}. A write
+ * the host fails after it may have applied it is
+ * {@link EconomyResult.Indeterminate}. A failed balance read completes the
+ * future exceptionally.
  *
  * <p>EssentialsX creates an account when a player first joins and has no call
  * to create, delete or name one, so {@link #createAccount(UUID)},
@@ -62,6 +69,10 @@ import java.util.function.Supplier;
  * otherwise.
  */
 public final class EssentialsXEconomy implements Economy {
+
+    private static final String MAX_MONEY = "essentialsx:max_money";
+    private static final String MIN_MONEY = "essentialsx:min_money";
+    private static final String ECONOMY_DISABLED = "essentialsx:economy_disabled";
 
     private final EssentialsEconomyBackend backend;
     private final Executor reads;
@@ -193,7 +204,7 @@ public final class EssentialsXEconomy implements Economy {
             try {
                 backend.setBalance(uuid, after);
             } catch (RuntimeException failure) {
-                return refused("deposit to " + uuid, failure);
+                return writeFailed("deposit to " + uuid, failure, null);
             }
             return success(uuid, after, txn(TransactionType.DEPOSIT, uuid, amount, before, after, reason));
         }));
@@ -221,10 +232,9 @@ public final class EssentialsXEconomy implements Economy {
             BigDecimal after = before.subtract(amount);
             try {
                 backend.setBalance(uuid, after);
-            } catch (EssentialsMinMoneyException belowMinimum) {
-                return new EconomyResult.InsufficientFunds(before, amount, currency);
             } catch (RuntimeException failure) {
-                return refused("withdrawal from " + uuid, failure);
+                return writeFailed("withdrawal from " + uuid, failure,
+                        new EconomyResult.InsufficientFunds(before, amount, currency));
             }
             return success(uuid, after, txn(TransactionType.WITHDRAWAL, uuid, amount, before, after, reason));
         }));
@@ -240,7 +250,7 @@ public final class EssentialsXEconomy implements Economy {
             try {
                 backend.setBalance(uuid, amount);
             } catch (RuntimeException failure) {
-                return refused("balance set for " + uuid, failure);
+                return writeFailed("balance set for " + uuid, failure, null);
             }
             BigDecimal after = backend.balance(uuid);
             return success(uuid, after,
@@ -279,20 +289,19 @@ public final class EssentialsXEconomy implements Economy {
             try {
                 max = backend.maxBalance();
             } catch (RuntimeException failure) {
-                return refused("transfer credit to " + to, failure);
+                return writeFailed("transfer credit to " + to, failure, null);
             }
             if (toAfter.compareTo(max) > 0) {
-                return refused("transfer credit to " + to, new EssentialsMaxMoneyException(
+                return writeFailed("transfer credit to " + to, new EssentialsMaxMoneyException(
                         "max-money limit of " + max.toPlainString() + " refuses a balance of "
-                                + toAfter.toPlainString() + " for " + to + "; no balance was changed", null));
+                                + toAfter.toPlainString() + " for " + to + "; no balance was changed", null), null);
             }
             BigDecimal fromAfter = fromBefore.subtract(amount);
             try {
                 backend.setBalance(from, fromAfter);
-            } catch (EssentialsMinMoneyException belowMinimum) {
-                return new EconomyResult.InsufficientFunds(fromBefore, amount, currency);
             } catch (RuntimeException failure) {
-                return refused("transfer debit from " + from, failure);
+                return writeFailed("transfer debit from " + from, failure,
+                        new EconomyResult.InsufficientFunds(fromBefore, amount, currency));
             }
             try {
                 backend.setBalance(to, toAfter);
@@ -315,9 +324,34 @@ public final class EssentialsXEconomy implements Economy {
         }));
     }
 
-    private static EconomyResult refused(String operation, RuntimeException failure) {
-        return new EconomyResult.ProviderError(
-                "EssentialsX refused the " + operation + ": " + failure.getMessage(), failure);
+    /**
+     * Maps a failed balance write to a result.
+     *
+     * @param operation    the write, for the message
+     * @param failure      what the backend threw
+     * @param belowMinimum the answer to a write refused for the host minimum, or
+     *                     {@code null} to answer it {@code Rejected} with
+     *                     {@code essentialsx:min_money}
+     */
+    private static EconomyResult writeFailed(String operation, RuntimeException failure,
+                                             @Nullable EconomyResult belowMinimum) {
+        String refused = "EssentialsX refused the " + operation + ": " + failure.getMessage();
+        return switch (failure) {
+            case EssentialsMaxMoneyException _ -> new EconomyResult.Rejected(MAX_MONEY, refused);
+            case EssentialsMinMoneyException _ -> belowMinimum != null
+                    ? belowMinimum
+                    : new EconomyResult.Rejected(MIN_MONEY, refused);
+            case EssentialsEconomyDisabledException _ -> new EconomyResult.Rejected(ECONOMY_DISABLED, refused);
+            case EssentialsWriteFailedException _ -> mayHaveApplied(operation, failure);
+            case EssentialsBackendException _ -> new EconomyResult.ProviderError(
+                    "EssentialsX failed the " + operation + " before writing: " + failure.getMessage(), failure);
+            default -> mayHaveApplied(operation, failure);
+        };
+    }
+
+    private static EconomyResult mayHaveApplied(String operation, Throwable failure) {
+        return new EconomyResult.Indeterminate(null,
+                "EssentialsX failed the " + operation + " and may have applied it: " + failure.getMessage(), failure);
     }
 
     private static CompletableFuture<EconomyResult> unsupported(String feature) {
