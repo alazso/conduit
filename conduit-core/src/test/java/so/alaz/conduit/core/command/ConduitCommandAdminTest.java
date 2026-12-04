@@ -55,7 +55,7 @@ class ConduitCommandAdminTest {
         registry.register(backing, TestPlugins.named("Test"), ServicePriority.Normal);
         Conduit.init(registry);
         events.clear();
-        command = new ConduitCommand(null, InlineScheduler.INSTANCE);
+        command = new ConduitCommand(null, InlineScheduler.INSTANCE, registry, "test");
     }
 
     @AfterEach

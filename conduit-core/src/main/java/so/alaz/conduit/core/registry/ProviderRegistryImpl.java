@@ -25,9 +25,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,8 +46,10 @@ import java.util.logging.Logger;
  * once, when it registers, and every economy lookup returns that handle. The
  * handle is retired when the provider is unregistered or its plugin is purged.
  * Every change of the active economy backend publishes one
- * {@link ActiveProviderChangeEvent} carrying handles. Any other provider keeps
- * the hierarchy rules of the registered type and publishes no change event.
+ * {@link ActiveProviderChangeEvent} carrying handles. A configured provider
+ * override that matches no registered id while a provider is registered is
+ * logged once per distinct value. Any other provider keeps the hierarchy rules
+ * of the registered type and publishes no change event.
  *
  * <p>All mutation and resolution happens under a single monitor; events and
  * deferred consumers are collected under the lock and dispatched after it is
@@ -82,6 +86,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final Set<Object> instances = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Class<?>, List<Consumer<?>>> pending = new HashMap<>();
     private final Map<Plugin, CallerToken> callers = new IdentityHashMap<>();
+    private final Set<String> warnedOverrides = new HashSet<>();
 
     private final EventPublisher events;
     private final InterceptorBus interceptors;
@@ -174,9 +179,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         String id = Objects.requireNonNull(provider.getName(), "provider id");
         Economy handle = DispatchInvocationHandler.decorate(provider, interceptors, events, logger);
 
-        List<Event> toPublish = new ArrayList<>();
-        List<DeferredConsumer> deferred = new ArrayList<>();
-
+        Batch batch = new Batch();
         synchronized (lock) {
             requireUnregistered(provider);
             Registration sameId = economyById(id);
@@ -184,18 +187,15 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 throw new IllegalStateException("An economy provider with id '" + sameId.id()
                         + "' is already registered; provider ids are compared ignoring case.");
             }
-
             Economy before = activeHandle();
 
             instances.add(provider);
             registrations.add(new Registration(Economy.class, provider, handle, id, plugin, priority, seq++));
+            batch.events.add(new ProviderRegisterEvent<>(Economy.class, provider, priority, plugin));
 
-            toPublish.add(new ProviderRegisterEvent<>(Economy.class, provider, priority, plugin));
-            collectActiveChange(before, toPublish);
-            collectPending(deferred);
+            collect(before, batch);
         }
-
-        dispatch(toPublish, deferred);
+        deliver(batch);
     }
 
     @Override
@@ -210,20 +210,18 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
             return;
         }
 
-        List<Event> toPublish = new ArrayList<>();
-        List<DeferredConsumer> deferred = new ArrayList<>();
-
+        Batch batch = new Batch();
         synchronized (lock) {
             requireUnregistered(provider);
+            Economy before = activeHandle();
 
             instances.add(provider);
             registrations.add(new Registration(service, provider, null, null, plugin, priority, seq++));
+            batch.events.add(new ProviderRegisterEvent<>(service, provider, priority, plugin));
 
-            toPublish.add(new ProviderRegisterEvent<>(service, provider, priority, plugin));
-            collectPending(deferred);
+            collect(before, batch);
         }
-
-        dispatch(toPublish, deferred);
+        deliver(batch);
     }
 
     @Override
@@ -243,9 +241,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     }
 
     private void remove(Class<?> service, Object provider) {
-        List<Event> toPublish = new ArrayList<>();
-        List<DeferredConsumer> deferred = new ArrayList<>();
-
+        Batch batch = new Batch();
         synchronized (lock) {
             Registration found = null;
             for (Registration r : registrations) {
@@ -258,13 +254,12 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 return;
             }
             Economy before = activeHandle();
-            removeRegistration(found, toPublish);
 
-            collectActiveChange(before, toPublish);
-            collectPending(deferred);
+            removeRegistration(found, batch);
+
+            collect(before, batch);
         }
-
-        dispatch(toPublish, deferred);
+        deliver(batch);
     }
 
     /**
@@ -277,40 +272,30 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
      */
     public void purge(@NotNull Plugin plugin) {
         Objects.requireNonNull(plugin, "plugin");
-        List<Event> toPublish = new ArrayList<>();
-        List<DeferredConsumer> deferred = new ArrayList<>();
-
+        Batch batch = new Batch();
         synchronized (lock) {
+            Economy before = activeHandle();
             callers.remove(plugin);
-            List<Registration> owned = new ArrayList<>();
-            for (Registration r : registrations) {
+            for (Registration r : List.copyOf(registrations)) {
                 if (r.plugin() == plugin) {
-                    owned.add(r);
+                    removeRegistration(r, batch);
                 }
             }
-            if (!owned.isEmpty()) {
-                Economy before = activeHandle();
-                for (Registration r : owned) {
-                    removeRegistration(r, toPublish);
-                }
 
-                collectActiveChange(before, toPublish);
-                collectPending(deferred);
-            }
+            collect(before, batch);
         }
-
         interceptors.unregisterAll(plugin);
-        dispatch(toPublish, deferred);
+        deliver(batch);
     }
 
     /** Always invoked under {@code lock}. */
-    private void removeRegistration(Registration registration, List<Event> toPublish) {
+    private void removeRegistration(Registration registration, Batch batch) {
         registrations.remove(registration);
         instances.remove(registration.provider());
         if (registration.economy()) {
             DispatchInvocationHandler.retire(Objects.requireNonNull(registration.handle()));
         }
-        toPublish.add(unregisterEvent(registration.service(), registration.provider()));
+        batch.events.add(unregisterEvent(registration.service(), registration.provider()));
     }
 
     private static <T> ProviderUnregisterEvent<T> unregisterEvent(Class<T> service, Object provider) {
@@ -360,18 +345,25 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
      * @param name the provider id to prefer, or {@code null}
      */
     public void setEconomyProviderOverride(@Nullable String name) {
-        List<Event> toPublish = new ArrayList<>();
-        List<DeferredConsumer> deferred = new ArrayList<>();
-
+        Batch batch = new Batch();
         synchronized (lock) {
             Economy before = activeHandle();
             this.economyProviderOverride = name;
 
-            collectActiveChange(before, toPublish);
-            collectPending(deferred);
+            collect(before, batch);
         }
+        deliver(batch);
+    }
 
-        dispatch(toPublish, deferred);
+    /**
+     * @return the configured provider override while it matches no registered
+     *         economy provider id, otherwise empty
+     */
+    public @NotNull Optional<String> unmatchedOverride() {
+        synchronized (lock) {
+            String override = economyProviderOverride;
+            return override != null && economyById(override) == null ? Optional.of(override) : Optional.empty();
+        }
     }
 
     // --- Internals ---
@@ -547,8 +539,38 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         }
     }
 
-    private void dispatch(List<Event> toPublish, List<DeferredConsumer> deferred) {
-        for (Event event : toPublish) {
+    /**
+     * Collect the work a state change leaves for after the lock: the change
+     * event, the {@code whenProviderAvailable} consumers that can now run, and
+     * the unmatched override warning. Always invoked under {@code lock}.
+     */
+    private void collect(@Nullable Economy before, Batch batch) {
+        collectActiveChange(before, batch.events);
+        collectPending(batch.deferred);
+        batch.warning = overrideWarning();
+    }
+
+    /**
+     * A warning, once per distinct override value ignoring case, when an
+     * override is configured, at least one economy provider is registered and
+     * none has the override's id. Always invoked under {@code lock}.
+     */
+    private @Nullable String overrideWarning() {
+        String override = economyProviderOverride;
+        Registration active = activeEconomy();
+        if (override == null || active == null || economyById(override) != null
+                || !warnedOverrides.add(override.toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        return "The economy provider override '" + override + "' matches no registered provider; '"
+                + active.id() + "' is active by priority.";
+    }
+
+    private void deliver(Batch batch) {
+        if (batch.warning != null) {
+            logger.warning(batch.warning);
+        }
+        for (Event event : batch.events) {
             try {
                 events.publish(event);
             } catch (VirtualMachineError error) {
@@ -557,7 +579,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                 logger.log(Level.WARNING, "Publishing " + event.getEventName() + " failed", failure);
             }
         }
-        for (DeferredConsumer pendingConsumer : deferred) {
+        for (DeferredConsumer pendingConsumer : batch.deferred) {
             try {
                 pendingConsumer.consumer().accept(pendingConsumer.provider());
             } catch (VirtualMachineError error) {
@@ -567,5 +589,12 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
                         + pendingConsumer.service().getName() + " threw", failure);
             }
         }
+    }
+
+    /** The work one state change leaves for after the lock is released. */
+    private static final class Batch {
+        final List<Event> events = new ArrayList<>();
+        final List<DeferredConsumer> deferred = new ArrayList<>();
+        @Nullable String warning;
     }
 }

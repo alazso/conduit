@@ -14,11 +14,13 @@ import so.alaz.conduit.api.model.SimpleCurrency;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.economy.DispatchInvocationHandler;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
+import so.alaz.conduit.core.support.LogCapture;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
 import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
 
 import java.util.UUID;
+import java.util.logging.Level;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -185,6 +187,49 @@ class ProviderRegistryEconomyTest {
         // Clearing the override restores priority-based selection.
         registry.setEconomyProviderOverride(null);
         assertThat(DispatchInvocationHandler.unwrap(registry.requireProvider(Economy.class))).isSameAs(high);
+    }
+
+    @Test
+    void unmatched_override_logs_one_warning() {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl logged = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus(), log.logger());
+
+        logged.setEconomyProviderOverride("Missing");
+        assertThat(log.records()).isEmpty();
+
+        logged.register(mock("First"), plugin, ServicePriority.Normal);
+        MockEconomy second = mock("Second");
+        logged.register(second, plugin, ServicePriority.High);
+        logged.unregister(second);
+        logged.setEconomyProviderOverride("MISSING");
+
+        assertThat(log.records()).singleElement().satisfies(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getMessage()).contains("'Missing'").contains("'First'");
+        });
+
+        logged.setEconomyProviderOverride("Absent");
+
+        assertThat(log.records()).hasSize(2);
+        assertThat(log.records().get(1).getMessage()).contains("'Absent'");
+    }
+
+    @Test
+    void unmatched_override_is_reported_until_a_matching_provider_registers() {
+        registry.setEconomyProviderOverride("Ledger");
+        assertThat(registry.unmatchedOverride()).contains("Ledger");
+
+        registry.register(mock("Coins"), plugin, ServicePriority.Highest);
+        assertThat(registry.unmatchedOverride()).contains("Ledger");
+
+        MockEconomy ledger = mock("ledger");
+        registry.register(ledger, plugin, ServicePriority.Lowest);
+
+        assertThat(registry.unmatchedOverride()).isEmpty();
+        assertThat(DispatchInvocationHandler.unwrap(registry.requireProvider(Economy.class))).isSameAs(ledger);
+
+        registry.setEconomyProviderOverride(null);
+        assertThat(registry.unmatchedOverride()).isEmpty();
     }
 
     /** Minimal economy whose required API version is configurable. */

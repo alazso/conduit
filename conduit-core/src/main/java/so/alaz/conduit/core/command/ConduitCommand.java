@@ -16,6 +16,7 @@ import so.alaz.conduit.api.registry.ProviderInfo;
 import so.alaz.conduit.api.result.EconomyResult;
 import so.alaz.conduit.core.ConduitPlugin;
 import so.alaz.conduit.core.economy.AmountValidator;
+import so.alaz.conduit.core.registry.ProviderRegistryImpl;
 import so.alaz.conduit.core.scheduler.SchedulerAdapter;
 
 import java.math.BigDecimal;
@@ -37,20 +38,27 @@ public final class ConduitCommand extends Command {
 
     private final ConduitPlugin plugin;
     private final SchedulerAdapter scheduler;
+    private final ProviderRegistryImpl registry;
+    private final String version;
 
     public ConduitCommand(@NotNull ConduitPlugin plugin) {
-        this(plugin, plugin.scheduler());
+        this(plugin, plugin.scheduler(), plugin.registry(), plugin.getPluginMeta().getVersion());
     }
 
     /**
-     * @param plugin    the owning plugin; read only for {@code info}, provider
-     *                  details and player name lookups
+     * @param plugin    the owning plugin; read only for player name lookups
      * @param scheduler the scheduler that delivers replies
+     * @param registry  the runtime registry, read by {@code info} and
+     *                  {@code providers}
+     * @param version   the Conduit version shown by {@code info}
      */
-    ConduitCommand(ConduitPlugin plugin, @NotNull SchedulerAdapter scheduler) {
+    ConduitCommand(ConduitPlugin plugin, @NotNull SchedulerAdapter scheduler,
+                   @NotNull ProviderRegistryImpl registry, @NotNull String version) {
         super("conduit");
         this.plugin = plugin;
         this.scheduler = scheduler;
+        this.registry = registry;
+        this.version = version;
         setDescription("Conduit administration and economy inspection.");
         setUsage("/conduit <info|economy>");
         setPermission(PERMISSION);
@@ -79,12 +87,14 @@ public final class ConduitCommand extends Command {
     }
 
     private void info(CommandSender sender) {
-        send(sender, "Conduit " + plugin.getPluginMeta().getVersion(), NamedTextColor.AQUA);
-        ProviderInfo<Economy> economyInfo = plugin.registry().getProviderInfo(Economy.class);
+        send(sender, "Conduit " + version, NamedTextColor.AQUA);
+        ProviderInfo<Economy> economyInfo = registry.getProviderInfo(Economy.class);
         send(sender, "Economy providers registered: " + economyInfo.allProviders().size(), NamedTextColor.GRAY);
         economyInfo.activeProvider().ifPresentOrElse(
                 e -> send(sender, "Active economy: " + e.getName(), NamedTextColor.GREEN),
                 () -> send(sender, "Active economy: none", NamedTextColor.YELLOW));
+        registry.unmatchedOverride().ifPresent(override -> send(sender,
+                "Provider override '" + override + "' matches no registered provider", NamedTextColor.YELLOW));
     }
 
     private void economy(CommandSender sender, String[] args) {
@@ -244,14 +254,14 @@ public final class ConduitCommand extends Command {
     }
 
     private void economyProviders(CommandSender sender) {
-        ProviderInfo<Economy> info = plugin.registry().getProviderInfo(Economy.class);
+        ProviderInfo<Economy> info = registry.getProviderInfo(Economy.class);
         if (info.allProviders().isEmpty()) {
             send(sender, "No economy providers registered.", NamedTextColor.YELLOW);
             return;
         }
         String active = info.activeProvider().map(Economy::getName).orElse(null);
         for (Economy provider : info.allProviders()) {
-            boolean isActive = provider.getName().equals(active);
+            boolean isActive = provider.getName().equalsIgnoreCase(active);
             send(sender, (isActive ? "* " : "  ") + provider.getName(),
                     isActive ? NamedTextColor.GREEN : NamedTextColor.GRAY);
         }
