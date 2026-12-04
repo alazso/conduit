@@ -40,6 +40,8 @@ class DiamondDeliveryTest {
         RUNS,
         /** Returns null, as for a buyer who has already left. */
         REMOVED,
+        /** Accepts the task, then retires it, as for a buyer who leaves before it runs. */
+        RETIRED,
         /** Throws IllegalPluginAccessException, as for a plugin that is disabled. */
         REFUSED,
         /** Accepts the task and keeps it and its retired callback for the test to run. */
@@ -57,6 +59,7 @@ class DiamondDeliveryTest {
     private MockEconomy economy;
     private DiamondDelivery delivery;
     private boolean inventoryFull;
+    private boolean addItemThrows;
 
     @BeforeEach
     void setUp() {
@@ -93,6 +96,30 @@ class DiamondDeliveryTest {
         assertThat(added).hasValue(0);
         assertThat(balance()).isEqualByComparingTo("100.00");
         assertThat(messages).singleElement().satisfies(message -> assertThat(message).contains("you left"));
+    }
+
+    @Test
+    void the_price_is_refunded_when_the_task_is_retired_before_it_runs() {
+        delivery.deliver(buyer(Scheduling.RETIRED), economy, AFTER_PURCHASE);
+
+        assertThat(added).hasValue(0);
+        assertThat(balance()).isEqualByComparingTo("100.00");
+        assertThat(entries(TransactionType.DEPOSIT)).hasSize(1);
+        assertThat(messages).singleElement().satisfies(message -> assertThat(message).contains("you left"));
+    }
+
+    @Test
+    void the_price_is_refunded_when_adding_the_item_throws() {
+        addItemThrows = true;
+
+        delivery.deliver(buyer(Scheduling.RUNS), economy, AFTER_PURCHASE);
+
+        assertThat(added).hasValue(0);
+        assertThat(balance()).isEqualByComparingTo("100.00");
+        assertThat(entries(TransactionType.DEPOSIT)).singleElement()
+                .satisfies(refund -> assertThat(refund.reason()).isEqualTo("Shop refund: diamond"));
+        assertThat(messages).singleElement()
+                .satisfies(message -> assertThat(message).contains("could not be delivered"));
     }
 
     @Test
@@ -155,6 +182,10 @@ class DiamondDeliveryTest {
                             yield task;
                         }
                         case REMOVED -> null;
+                        case RETIRED -> {
+                            ((Runnable) args[2]).run();
+                            yield stub(ScheduledTask.class);
+                        }
                         case REFUSED -> throw new IllegalPluginAccessException(
                                 "Plugin attempted to register task while disabled");
                         case HELD -> {
@@ -168,6 +199,9 @@ class DiamondDeliveryTest {
                 new Class<?>[]{PlayerInventory.class}, (proxy, method, args) -> {
                     if (!method.getName().equals("addItem")) {
                         throw new UnsupportedOperationException(method.getName());
+                    }
+                    if (addItemThrows) {
+                        throw new IllegalArgumentException("ItemStack cannot be null");
                     }
                     HashMap<Integer, ItemStack> leftover = new HashMap<>();
                     if (inventoryFull) {
