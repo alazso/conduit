@@ -4,23 +4,33 @@ A bridge registers an existing economy plugin as a Conduit provider. Each bridge
 
 | Module | Bridges | Currency |
 | --- | --- | --- |
-| `bridge-essentialsx` | EssentialsX (built against 2.21.2) | One currency, two fractional digits |
-| `bridge-playerpoints` | PlayerPoints (built against 3.3.3) | One whole-number currency |
+| `bridge-essentialsx` | EssentialsX (built against 2.21.2, run with 2.22.0) | One currency, two fractional digits |
+| `bridge-playerpoints` | PlayerPoints (built against 3.3.3, run with 3.3.5) | One whole-number currency |
 | `bridge-template` | Nothing. An in-memory starting point for your own bridge | One currency, two fractional digits |
 
 The bridges are built against contract 1.1 and return `"1.1"` from `requiredApiVersion()`. They need Conduit 0.4.0 or later: on Conduit 0.3.x a bridge logs one line and disables itself. Update Conduit and the bridges together.
 
-## Folia
+## Servers the bridges ran on
 
-No bridge has been run on a Folia server. The `folia-supported` flag in each `paper-plugin.yml` states what the descriptor declares, not a tested result.
+The 0.4.0 bridges were run with Conduit 0.4.0 on these servers, all on Java 25.0.2:
+
+| Server | `bridge-essentialsx` with EssentialsX 2.22.0 | `bridge-playerpoints` with PlayerPoints 3.3.5 |
+| --- | --- | --- |
+| Paper 26.3 build 262 | Ran | Ran |
+| Paper 26.1.2 build 66 | Ran | Not run |
+| Folia 26.3 build 28 | Not loadable (see Folia below) | Ran |
+
+Where a bridge ran, it registered with Conduit and served the deposits, withdrawals, transfers, `set` calls and balance reads of a test plugin. Failure paths, such as insufficient funds or a refused PlayerPoints `pay`, were not exercised, and nothing that needs a player was run. EssentialsX 2.22.0 logs `You are running an unsupported server version!` on Paper 26.3 build 262, and still enables and serves the bridge.
+
+## Folia
 
 | Module | `folia-supported` | Why |
 | --- | --- | --- |
-| `bridge-essentialsx` | `false` | EssentialsX 2.21.2 does not declare Folia support, and the bridge requires it |
-| `bridge-playerpoints` | `true` | PlayerPoints 3.3.3 declares Folia support. Untested |
-| `bridge-template` | `true` | No host plugin. Untested |
+| `bridge-essentialsx` | `false` | EssentialsX 2.22.0 does not declare Folia support, and the bridge requires it. Folia 26.3 build 28 refuses to load EssentialsX 2.22.0, Vault and the bridge, each as not marked as supporting Folia |
+| `bridge-playerpoints` | `true` | PlayerPoints 3.3.5 declares Folia support. The bridge ran on Folia 26.3 build 28 with it |
+| `bridge-template` | `true` | No host plugin. Not run on a server |
 
-The Conduit plugin itself (`conduit-core`) declares `folia-supported: true` and is also untested on Folia.
+The Conduit plugin itself (`conduit-core`) declares `folia-supported: true` and ran on Folia 26.3 build 28.
 
 ## What the bridges report
 
@@ -149,16 +159,18 @@ public final class MyBridgePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (economy != null) {
+        if (economy != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(economy);
         }
     }
 }
 ```
 
+`Conduit.isInitialized()` is false when Conduit was disabled before your plugin, for example by `disablePlugin(Conduit)` at runtime. `Conduit.getRegistry()` then throws `IllegalStateException`, so `onDisable` skips the call.
+
 After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your provider completes with your provider's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
 
-The guard follows from the class loading rules. It has not been run against a Conduit 0.3.x server.
+The `runtimeApiVersion()` guard follows from the class loading rules. It has not been run against a Conduit 0.3.x server.
 
 ## Writing your own
 

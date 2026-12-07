@@ -47,9 +47,10 @@ import java.util.logging.Logger;
  * <p>An {@link Economy} provider is one registration per backend, keyed by its
  * id ({@link Economy#getName()}, compared ignoring case). Its handle is created
  * once, when it registers, and every economy lookup returns that handle. The
- * handle is retired when the provider is unregistered or its plugin is purged.
+ * handle is retired when the provider is unregistered, its plugin is purged or
+ * the registry is closed.
  * A provider, subscription, caller token or interceptor is accepted only from a
- * plugin that is enabled.
+ * plugin that is enabled, and only until {@link #close()}.
  * Every change of the active economy backend publishes one
  * {@link ActiveProviderChangeEvent} carrying handles. From a call of
  * {@link #armOverrideWarning()} to a call of {@link #disarmOverrideWarning()},
@@ -70,6 +71,10 @@ import java.util.logging.Logger;
  * every change of the active backend is queued under the lock, made ready after
  * its {@link ActiveProviderChangeEvent} has been handed to the publisher, and
  * delivered by the thread that drains the queue after the lock is released.
+ *
+ * <p>{@link #close()} ends the registry when Conduit is disabled. It publishes
+ * no event and calls no consumer, because the scheduler of a disabled plugin
+ * refuses tasks.
  */
 @ApiStatus.Internal
 public final class ProviderRegistryImpl implements ProviderRegistry {
@@ -106,6 +111,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     private final ProviderSubscriptions subscriptions;
 
     private long seq;
+    private boolean closed;
     private boolean overrideWarningArmed;
     private volatile @Nullable String economyProviderOverride;
 
@@ -198,6 +204,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
         Batch batch = new Batch();
         synchronized (lock) {
+            requireOpen();
             requireUnregistered(provider);
             Registration sameId = economyById(id);
             if (sameId != null) {
@@ -230,6 +237,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
 
         Batch batch = new Batch();
         synchronized (lock) {
+            requireOpen();
             requireUnregistered(provider);
             Economy before = activeHandle();
 
@@ -309,6 +317,42 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         deliver(batch);
     }
 
+    /**
+     * Close the registry when Conduit is disabled. Every economy handle is
+     * retired as by {@link #unregister(Economy)}, and every registration,
+     * provider subscription, caller token, interceptor and waiting
+     * {@code whenProviderAvailable} consumer is removed. No event is published
+     * and no consumer is called. After this call {@link #unregister(Economy)},
+     * {@link #purge(Plugin)}, {@link #unsubscribeProvider(Consumer)} and
+     * {@link #unregisterInterceptor(EconomyTransactionInterceptor)} do nothing
+     * and publish nothing, every lookup finds no provider, and the
+     * {@code register} methods, {@link #subscribeProvider},
+     * {@link #whenProviderAvailable}, {@link #registerCaller(Plugin)} and
+     * {@link #registerInterceptor} throw {@link IllegalStateException}. Calling
+     * it again has no effect.
+     */
+    public void close() {
+        List<Subscription> removed;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (Registration r : registrations) {
+                if (r.economy()) {
+                    DispatchInvocationHandler.retire(Objects.requireNonNull(r.handle()));
+                }
+            }
+            registrations.clear();
+            instances.clear();
+            pending.clear();
+            callers.clear();
+            removed = subscriptions.removeAll();
+            interceptors.clear();
+        }
+        ProviderSubscriptions.retire(removed);
+    }
+
     /** Always invoked under {@code lock}. */
     private void removeRegistration(Registration registration, Batch batch) {
         registrations.remove(registration);
@@ -329,6 +373,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     public <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer) {
         T active;
         synchronized (lock) {
+            requireOpen();
             active = resolveActive(service);
             if (active == null) {
                 pending.computeIfAbsent(service, k -> new ArrayList<>()).add(consumer);
@@ -347,6 +392,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         requireEnabled(plugin);
         Delivery first = null;
         synchronized (lock) {
+            requireOpen();
             Subscription subscription = subscriptions.add(service, plugin, consumer);
             T active = resolveActive(service);
             if (active != null) {
@@ -372,6 +418,7 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     public @NotNull CallerToken registerCaller(@NotNull Plugin plugin) {
         requireEnabled(plugin);
         synchronized (lock) {
+            requireOpen();
             return callers.computeIfAbsent(plugin, p -> CallerToken.create(p, p.getName()));
         }
     }
@@ -379,7 +426,10 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
     @Override
     public void registerInterceptor(@NotNull EconomyTransactionInterceptor interceptor, @NotNull Plugin plugin, @NotNull ServicePriority priority) {
         requireEnabled(plugin);
-        interceptors.register(interceptor, plugin, priority);
+        synchronized (lock) {
+            requireOpen();
+            interceptors.register(interceptor, plugin, priority);
+        }
     }
 
     @Override
@@ -458,6 +508,16 @@ public final class ProviderRegistryImpl implements ProviderRegistry {
         Objects.requireNonNull(plugin, "plugin");
         if (!plugin.isEnabled()) {
             throw new IllegalStateException("Plugin " + plugin.getName() + " is not enabled.");
+        }
+    }
+
+    /**
+     * Refuse a registration after {@link #close()}. Always invoked under
+     * {@code lock}.
+     */
+    private void requireOpen() {
+        if (closed) {
+            throw new IllegalStateException("Conduit is disabled; its provider registry accepts no registration.");
         }
     }
 

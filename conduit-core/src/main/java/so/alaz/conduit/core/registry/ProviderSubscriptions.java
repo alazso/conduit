@@ -20,7 +20,7 @@ import java.util.logging.Logger;
  * The provider subscriptions of one registry and their delivery queue.
  *
  * <p>The subscription list is guarded by the registry lock: {@link #add},
- * {@link #remove}, {@link #removeAll}, {@link #enqueueFirst} and
+ * {@link #remove}, both {@code removeAll} methods, {@link #enqueueFirst} and
  * {@link #enqueueChange} are always invoked under it, so the queue holds the
  * deliveries in the order of the registry's changes. {@link #retire},
  * {@link Delivery#ready()} and {@link #drain} are invoked after the registry
@@ -102,6 +102,15 @@ final class ProviderSubscriptions {
      */
     List<Subscription> removeAll(Plugin plugin) {
         return removeIf(subscription -> subscription.plugin == plugin);
+    }
+
+    /**
+     * @return every subscription, all of which are removed
+     */
+    List<Subscription> removeAll() {
+        List<Subscription> removed = List.copyOf(subscriptions);
+        subscriptions.clear();
+        return removed;
     }
 
     private List<Subscription> removeIf(Predicate<Subscription> filter) {

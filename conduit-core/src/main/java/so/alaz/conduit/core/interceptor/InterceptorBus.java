@@ -82,6 +82,13 @@ public final class InterceptorBus {
     }
 
     /**
+     * Remove every registered interceptor.
+     */
+    public void clear() {
+        entries.clear();
+    }
+
+    /**
      * Run the synchronous pre-authorisation pass. An interceptor that returns
      * {@code false} or throws vetoes the operation.
      *

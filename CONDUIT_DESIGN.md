@@ -58,7 +58,7 @@ Conduit covers one domain, economy: exact amounts, asynchronous calls, typed out
 
 **Fail loudly, fail fast.** A misconfigured or missing provider throws a clear, descriptive exception immediately rather than silently returning `false` or `0`. A failed read fails its future; an unknown balance is never reported as zero.
 
-**Paper only.** Conduit and its bridges ship `paper-plugin.yml` descriptors and use Paper APIs. Folia support is declared and not yet proven on a server (section 8).
+**Paper only.** Conduit and its bridges ship `paper-plugin.yml` descriptors and use Paper APIs. Conduit 0.4.0 ran on Paper 26.3, Paper 26.1.2 and Folia 26.3 (section 8).
 
 **Zero dead weight.** No bridges for abandoned plugins. No compile-time dependencies on decade-old JARs. Bridges are community-contributed and hot-pluggable.
 
@@ -276,9 +276,9 @@ The registry's job is to make the extension-interface decomposition (Appendix A)
 3. **Selection.** Exactly one backend is active: the configured override (`economy.provider-override` in `config.yml`) if it matches a registered id, otherwise the highest `ServicePriority`, otherwise the earliest registration. An override that matches nothing is logged as a warning and shown by `/conduit info`.
 4. **Same-backend extension discovery.** `getProvider(X.class)` and `requireProvider(X.class)`, for `Economy` or any extension interface X, resolve the active backend first and return its handle only if that backend implements X. They never return a different backend than `getProvider(Economy.class)`. `getProviders(X.class)` is the only lookup that returns backends that are not active: every registered backend that implements X, in priority order.
 5. **Handles.** The registry hands out handles, never raw providers. A handle declares `Economy` plus those of `MultiCurrencyEconomy`, `TransactionalEconomy`, `BankingEconomy` and `LeaderboardEconomy` that its provider implements, and no other interface; a provider-defined composite interface cannot be served and must not be declared. `getProvider(providerId)` resolves to the provider's handle as soon as `register` returns, on any thread. A handle is bound to one backend for its lifetime and is never re-routed. A consumer that needs a specific backend (a provider's own commands, a retry of an earlier operation) obtains the handle by id and keeps it.
-6. **Retirement.** After `unregister` returns, and after the registering plugin is disabled, the provider's handles are retired. A mutation submitted to a retired handle answers `Rejected(provider_retired)` without reaching the provider. A read on a retired handle fails with `ProviderNotFoundException`. A call already handed to the provider completes with the provider's own outcome and is published normally. There is no silent switch to another backend.
-7. **Change notification.** `ActiveProviderChangeEvent` fires once per change of the active backend, for `Economy.class` only, with handles (never raw providers) as payload, and also when the last provider leaves; `getNewProvider()` is then null.
-8. **Isolation and purge.** Deferred consumers, provider subscriptions and lifecycle event publication run after the registry lock is released, each in its own try and catch. A failure is logged, with the owning plugin where the registry knows one, and never leaves `register` or `unregister`. When a plugin is disabled, the registry removes its providers, interceptors, provider subscriptions and caller token. A plugin that is not enabled cannot register a provider, a subscription, a caller or an interceptor: the call throws `IllegalStateException`, so nothing outlives the purge. A `whenProviderAvailable` consumer has no owning plugin; it leaves the registry once it has run.
+6. **Retirement.** After `unregister` returns, after the registering plugin is disabled, and after Conduit is disabled, the provider's handles are retired. A mutation submitted to a retired handle answers `Rejected(provider_retired)` without reaching the provider. A read on a retired handle fails with `ProviderNotFoundException`. A call already handed to the provider completes with the provider's own outcome. Its events are published while Conduit is enabled; once Conduit is disabled the scheduler refuses them, and the dispatcher logs the failure at `WARNING` and returns the outcome unchanged. There is no silent switch to another backend.
+7. **Change notification.** `ActiveProviderChangeEvent` fires once per change of the active backend, for `Economy.class` only, with handles (never raw providers) as payload, and also when the last provider leaves; `getNewProvider()` is then null. None fires when Conduit is disabled (rule 8).
+8. **Isolation and purge.** Deferred consumers, provider subscriptions and lifecycle event publication run after the registry lock is released, each in its own try and catch. A failure other than a `VirtualMachineError` is logged, with the owning plugin where the registry knows one, and never leaves `register` or `unregister`. When a plugin is disabled, the registry removes its providers, interceptors, provider subscriptions and caller token. A plugin that is not enabled cannot register a provider, a subscription, a caller or an interceptor: the call throws `IllegalStateException`, so nothing outlives the purge. A `whenProviderAvailable` consumer has no owning plugin; it leaves the registry once it has run. `whenProviderAvailable` defers its consumer only when no provider is present: with a provider present, the consumer runs on the calling thread before the method returns, and an exception it throws reaches the caller. A deferred consumer runs later, on the thread of the registry change that made a provider present, and an exception it throws, other than a `VirtualMachineError`, is logged at `WARNING` and does not leave that call. When the Conduit plugin is disabled, the registry retires every handle and removes every provider, provider subscription, caller token, interceptor and waiting `whenProviderAvailable` consumer, and publishes no event and calls no consumer, because the scheduler refuses the tasks of a disabled plugin. A registry reference kept after that finds no provider: `unregister`, `unsubscribeProvider`, `unregisterInterceptor` and the purge of a disabled plugin do nothing and publish nothing, and `register`, `subscribeProvider`, `whenProviderAvailable`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`.
 9. **Repeating subscription.** `subscribeProvider(service, plugin, consumer)` is how a consumer keeps a current handle across provider changes. `service` is `Economy` or one of its extension interfaces, because `ActiveProviderChangeEvent` exists for economy providers only.
    - First call: if `getProvider(service)` is present when `subscribeProvider` is called, the consumer runs once with that handle, on the calling thread before the method returns. When another thread is delivering at that moment, that thread delivers it in order, possibly after the method has returned.
    - Later calls: after every `ActiveProviderChangeEvent`, the consumer runs once with the handle that `getProvider(service)` then returns. For an extension interface X it runs only when the new active backend implements X.
@@ -1174,7 +1174,7 @@ public void onEnable() {
 
 @Override
 public void onDisable() {
-    if (economy != null) {
+    if (economy != null && Conduit.isInitialized()) {                       // false once Conduit is disabled
         Conduit.getRegistry().unregister(economy);                          // first
     }
 }
@@ -1186,7 +1186,7 @@ No class-sniffing and no `PluginEnableEvent` listener.
 
 - Exactly one copy of `so.alaz.conduit.api.*` exists in the JVM: the one inside the Conduit plugin jar, which embeds the API classes unrelocated. A provider or consumer depends on a pinned, released `conduit-api` as `compileOnly` and never bundles or relocates it. In this repository `verifyNoBundledConduitApi` fails the build of a bridge or example whose jar holds an entry under `so/alaz/conduit/api/` or `so/alaz/conduit/testing/`, or whose runtime classpath holds `conduit-api` or `conduit-test-fixtures`.
 - Descriptor: `dependencies.server.Conduit` with `load: BEFORE`, `required: true` and `join-classpath: true`.
-- Lifecycle: register last in `onEnable`, unregister first in `onDisable`.
+- Lifecycle: register last in `onEnable`, unregister first in `onDisable`. `onDisable` unregisters only while `Conduit.isInitialized()` is true: when Conduit was disabled first, `Conduit.getRegistry()` throws `IllegalStateException`.
 - No foreign types: no Taffy type, relocated or not, appears in `conduit-api` or `conduit-test-fixtures`, or in any object that crosses the Conduit boundary. Conformance tests come from `conduit-test-fixtures` at the same version as the pinned `conduit-api`; both are published to `https://repo.alaz.so/releases`.
 
 ### Enable rule (normative)
@@ -1252,7 +1252,7 @@ Paper is the target platform. Conduit uses:
 
 ### Folia Support
 
-Conduit's descriptor declares `folia-supported: true`, and the core schedules its own work through the async and global region schedulers. No Conduit build has run on a Folia server, so Folia support is declared and unproven until a server test covers it. Of the bridges, PlayerPoints and the template declare Folia support and EssentialsX does not (`bridges/README.md`).
+Conduit's descriptor declares `folia-supported: true`, and the core schedules its own work through the async and global region schedulers. Conduit 0.4.0 ran on Folia 26.3 build 28, Paper 26.3 build 262 and Paper 26.1.2 build 66, on Java 25.0.2. Of the bridges, PlayerPoints and the template declare Folia support and EssentialsX does not; the PlayerPoints bridge ran on Folia 26.3 build 28, which refuses to load EssentialsX and the EssentialsX bridge (`bridges/README.md`).
 
 The threading rules that matter on Folia hold on Paper as well: the dispatch layer runs interceptors and calls the provider on the submitting thread (a region or entity thread on Folia), events are asynchronous, and the thread that completes a mutation future is provider-defined. A consumer hops to the right region or entity thread itself before touching world state.
 
@@ -1306,7 +1306,7 @@ Bridges for other economy plugins are backlog, not part of this design.
 A `bridge-template` module ships with the repo, containing:
 - `TemplateEconomy`, an in-memory economy that implements `Economy` with the classic mutation methods and inherits the default `execute`
 - `TemplateBridgePlugin`, with the descriptor and the enable rule of section 7
-- `TemplateEconomyConformanceTest`, which extends `AbstractEconomyConformanceTest`, and a concurrency test
+- `TemplateEconomyConformanceTest`, which extends `AbstractEconomyConformanceTest`, a concurrency test, and a test of the unregistration step of `onDisable`
 
 `bridges/README.md` explains how to write a bridge from it.
 

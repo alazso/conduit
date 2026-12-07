@@ -123,9 +123,17 @@ Each [release](https://github.com/alazso/Conduit/releases) carries these plugin 
 | `conduit-bridge-essentialsx-<version>.jar` | Makes EssentialsX the Conduit economy provider. | Conduit and EssentialsX |
 | `conduit-bridge-playerpoints-<version>.jar` | Makes PlayerPoints the Conduit economy provider. | Conduit and PlayerPoints |
 
-Conduit and the PlayerPoints bridge declare `folia-supported: true`, the EssentialsX bridge declares `false`. None of them has been run on a Folia server.
+Conduit and the PlayerPoints bridge declare `folia-supported: true`, the EssentialsX bridge declares `false`.
 
-Put `conduit-<version>.jar` in `plugins/`, then add the bridge for the economy plugin you run. Conduit with no provider installed is valid but inert. [`bridges/README.md`](bridges/README.md) lists what each bridge reports, its limits and its Folia status.
+Conduit 0.4.0 and its bridges were run on these servers, all on Java 25.0.2:
+
+| Server | Conduit 0.4.0 | EssentialsX bridge 0.4.0 with EssentialsX 2.22.0 | PlayerPoints bridge 0.4.0 with PlayerPoints 3.3.5 |
+| --- | --- | --- | --- |
+| Paper 26.3 build 262 | Ran | Ran | Ran |
+| Paper 26.1.2 build 66 | Ran | Ran | Not run |
+| Folia 26.3 build 28 | Ran | Not loadable: Folia refuses EssentialsX 2.22.0, Vault and the bridge as not marked as supporting Folia | Ran |
+
+Put `conduit-<version>.jar` in `plugins/`, then add the bridge for the economy plugin you run. Conduit with no provider installed is valid but inert. [`bridges/README.md`](bridges/README.md) lists what each bridge reports, its limits, its Folia status and what the runs above covered.
 
 ## Upgrading from 0.3.x to 0.4.0
 
