@@ -207,9 +207,21 @@ public interface ProviderRegistry {
     // --- Deferred consumption ---
 
     /**
-     * Run {@code consumer} immediately if {@link #getProvider(Class)} is present
-     * for {@code service}, otherwise once it becomes present (single-shot,
-     * order-insensitive; removes the onEnable race).
+     * Run {@code consumer} once with the provider {@link #getProvider(Class)}
+     * returns for {@code service}: immediately if one is present, otherwise
+     * once one becomes present (single-shot, order-insensitive; removes the
+     * onEnable race).
+     *
+     * <ul>
+     *   <li><b>Provider present.</b> The consumer runs on the calling thread
+     *       before this method returns, and an exception it throws reaches the
+     *       caller.</li>
+     *   <li><b>No provider yet.</b> The consumer runs later, on the thread of the
+     *       registry change that made a provider present for {@code service},
+     *       for example inside the {@code register} call of that provider. An
+     *       exception it throws, other than a {@link VirtualMachineError}, is
+     *       logged at {@code WARNING} and does not leave that call.</li>
+     * </ul>
      *
      * @param service  the service type of interest
      * @param consumer the consumer of the provider

@@ -107,9 +107,17 @@ public final class Conduit {
      * handle it receives is never replaced; after its backend leaves it is
      * retired. Use {@link #subscribeProvider} to keep a current handle.
      *
+     * <p>With a provider present, the consumer runs on the calling thread before
+     * this method returns, and an exception it throws reaches the caller.
+     * Otherwise it runs later, on the thread of the registry change that made a
+     * provider present, and an exception it throws, other than a
+     * {@link VirtualMachineError}, is logged at {@code WARNING} and does not
+     * leave that call.
+     *
      * @param service  the service type of interest
      * @param consumer the consumer of the provider
      * @param <T>      the service type
+     * @throws IllegalStateException if the Conduit runtime is not initialised
      * @see ProviderRegistry#whenProviderAvailable(Class, Consumer)
      */
     public static <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer) {

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import so.alaz.conduit.api.caller.CallerToken;
+import so.alaz.conduit.api.economy.BankingEconomy;
 import so.alaz.conduit.api.economy.Economy;
 import so.alaz.conduit.api.event.ActiveProviderChangeEvent;
 import so.alaz.conduit.api.event.ProviderRegisterEvent;
@@ -14,6 +15,7 @@ import so.alaz.conduit.api.exception.ProviderNotFoundException;
 import so.alaz.conduit.core.interceptor.InterceptorBus;
 import so.alaz.conduit.core.support.LogCapture;
 import so.alaz.conduit.core.support.RecordingEventPublisher;
+import so.alaz.conduit.core.support.ScriptedEconomy;
 import so.alaz.conduit.core.support.TestPlugins;
 import so.alaz.conduit.testing.MockEconomy;
 
@@ -131,6 +133,56 @@ class ProviderRegistryImplTest {
         registry.whenProviderAvailable(Base.class, seen::set);
 
         assertThat(seen.get()).isSameAs(provider);
+    }
+
+    @Test
+    void whenProviderAvailable_with_a_provider_present_runs_on_the_calling_thread_and_its_exception_reaches_the_caller() {
+        registry.register(Base.class, new BaseProvider(), plugin, ServicePriority.Normal);
+        IllegalStateException failure = new IllegalStateException("consumer failed");
+        AtomicReference<Thread> ranOn = new AtomicReference<>();
+
+        assertThatThrownBy(() -> registry.whenProviderAvailable(Base.class, provider -> {
+            ranOn.set(Thread.currentThread());
+            throw failure;
+        })).isSameAs(failure);
+        assertThat(ranOn.get()).isSameAs(Thread.currentThread());
+    }
+
+    @Test
+    void deferred_consumer_runs_on_the_thread_of_the_change_that_made_a_provider_present_and_its_exception_is_logged()
+            throws InterruptedException {
+        LogCapture log = new LogCapture();
+        ProviderRegistryImpl logged = new ProviderRegistryImpl(events, new InterceptorBus(), log.logger());
+        ScriptedEconomy plain = new ScriptedEconomy();
+        logged.register(plain, plugin, ServicePriority.High);
+        logged.register(MockEconomy.builder().name("Bank").withCurrency("coins", "$", 2).build(), plugin,
+                ServicePriority.Low);
+        IllegalStateException failure = new IllegalStateException("consumer failed");
+        AtomicReference<Thread> ranOn = new AtomicReference<>();
+        logged.whenProviderAvailable(BankingEconomy.class, bank -> {
+            ranOn.set(Thread.currentThread());
+            throw failure;
+        });
+        assertThat(ranOn.get()).isNull();
+
+        AtomicReference<Throwable> escaped = new AtomicReference<>();
+        Thread unregistering = new Thread(() -> {
+            try {
+                logged.unregister(plain);
+            } catch (Throwable thrown) {
+                escaped.set(thrown);
+            }
+        });
+        unregistering.start();
+        unregistering.join();
+
+        assertThat(ranOn.get()).isSameAs(unregistering);
+        assertThat(escaped.get()).isNull();
+        assertThat(log.records()).singleElement().satisfies(record -> {
+            assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+            assertThat(record.getMessage()).contains(BankingEconomy.class.getName());
+            assertThat(record.getThrown()).isSameAs(failure);
+        });
     }
 
     @Test
