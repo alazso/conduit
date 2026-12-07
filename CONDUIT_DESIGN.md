@@ -1174,7 +1174,7 @@ public void onEnable() {
 
 @Override
 public void onDisable() {
-    if (economy != null) {
+    if (economy != null && Conduit.isInitialized()) {                       // false once Conduit is disabled
         Conduit.getRegistry().unregister(economy);                          // first
     }
 }
@@ -1186,7 +1186,7 @@ No class-sniffing and no `PluginEnableEvent` listener.
 
 - Exactly one copy of `so.alaz.conduit.api.*` exists in the JVM: the one inside the Conduit plugin jar, which embeds the API classes unrelocated. A provider or consumer depends on a pinned, released `conduit-api` as `compileOnly` and never bundles or relocates it. In this repository `verifyNoBundledConduitApi` fails the build of a bridge or example whose jar holds an entry under `so/alaz/conduit/api/` or `so/alaz/conduit/testing/`, or whose runtime classpath holds `conduit-api` or `conduit-test-fixtures`.
 - Descriptor: `dependencies.server.Conduit` with `load: BEFORE`, `required: true` and `join-classpath: true`.
-- Lifecycle: register last in `onEnable`, unregister first in `onDisable`.
+- Lifecycle: register last in `onEnable`, unregister first in `onDisable`. `onDisable` unregisters only while `Conduit.isInitialized()` is true: when Conduit was disabled first, `Conduit.getRegistry()` throws `IllegalStateException`.
 - No foreign types: no Taffy type, relocated or not, appears in `conduit-api` or `conduit-test-fixtures`, or in any object that crosses the Conduit boundary. Conformance tests come from `conduit-test-fixtures` at the same version as the pinned `conduit-api`; both are published to `https://repo.alaz.so/releases`.
 
 ### Enable rule (normative)
@@ -1306,7 +1306,7 @@ Bridges for other economy plugins are backlog, not part of this design.
 A `bridge-template` module ships with the repo, containing:
 - `TemplateEconomy`, an in-memory economy that implements `Economy` with the classic mutation methods and inherits the default `execute`
 - `TemplateBridgePlugin`, with the descriptor and the enable rule of section 7
-- `TemplateEconomyConformanceTest`, which extends `AbstractEconomyConformanceTest`, and a concurrency test
+- `TemplateEconomyConformanceTest`, which extends `AbstractEconomyConformanceTest`, a concurrency test, and a test of the unregistration step of `onDisable`
 
 `bridges/README.md` explains how to write a bridge from it.
 

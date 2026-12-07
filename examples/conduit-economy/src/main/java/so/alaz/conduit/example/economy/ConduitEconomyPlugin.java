@@ -40,7 +40,9 @@ import java.util.UUID;
  * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
  * a {@link LinkageError} there disables the plugin before any 1.1 type is used.
  * Registering the provider is the last step of {@code onEnable} and
- * unregistering it the first step of {@code onDisable}.
+ * unregistering it the first step of {@code onDisable}. Unregistering is
+ * skipped when the Conduit runtime is not initialised, which is the case when
+ * Conduit was disabled before this plugin.
  *
  * <p>Balances are in-memory only and reset on restart: it is a disposable
  * harness for verifying Conduit on a development server.
@@ -75,7 +77,7 @@ public final class ConduitEconomyPlugin extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         InMemoryEconomy own = economy;
-        if (own != null) {
+        if (own != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(own);
         }
     }

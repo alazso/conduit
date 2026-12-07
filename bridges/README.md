@@ -149,16 +149,18 @@ public final class MyBridgePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (economy != null) {
+        if (economy != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(economy);
         }
     }
 }
 ```
 
+`Conduit.isInitialized()` is false when Conduit was disabled before your plugin, for example by `disablePlugin(Conduit)` at runtime. `Conduit.getRegistry()` then throws `IllegalStateException`, so `onDisable` skips the call.
+
 After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your provider completes with your provider's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
 
-The guard follows from the class loading rules. It has not been run against a Conduit 0.3.x server.
+The `runtimeApiVersion()` guard follows from the class loading rules. It has not been run against a Conduit 0.3.x server.
 
 ## Writing your own
 

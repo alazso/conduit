@@ -4,6 +4,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.jetbrains.annotations.Nullable;
 
 import so.alaz.conduit.api.Conduit;
 
@@ -16,7 +17,9 @@ import so.alaz.conduit.api.Conduit;
  * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
  * a {@link LinkageError} there disables the bridge before any 1.1 type is
  * used. Registration is the last step of {@code onEnable} and unregistration
- * the first step of {@code onDisable}.
+ * the first step of {@code onDisable}. Unregistration is skipped when the
+ * Conduit runtime is not initialised, which is the case when Conduit was
+ * disabled before the bridge.
  */
 public final class TemplateBridgePlugin extends JavaPlugin {
 
@@ -41,7 +44,17 @@ public final class TemplateBridgePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (economy != null) {
+        unregister(economy);
+    }
+
+    /**
+     * Unregister {@code economy} from the Conduit registry. Does nothing when
+     * {@code economy} is {@code null} or the Conduit runtime is not initialised.
+     *
+     * @param economy the registered provider, or {@code null} if none was registered
+     */
+    static void unregister(@Nullable TemplateEconomy economy) {
+        if (economy != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(economy);
         }
     }

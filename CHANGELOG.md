@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - EssentialsX and PlayerPoints bridges: a bridge that is disabled after Conduit, for example after `disablePlugin(Conduit)` at runtime, skips unregistration and disables without an error. It threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable`, and the server logged `Error occurred while disabling`.
+- Provider authors: `bridge-template`, the `conduit-economy` and `conduit-points` examples, and the `onDisable` samples in `bridges/README.md` and `CONDUIT_DESIGN.md` unregister only while `Conduit.isInitialized()` is true, so a provider built from them disables without an error after Conduit. They threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable` when Conduit was disabled first.
 
 ## [0.4.0] - 2026-12-04
 
