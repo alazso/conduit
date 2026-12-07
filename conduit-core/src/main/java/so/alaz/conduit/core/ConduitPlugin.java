@@ -76,6 +76,9 @@ public final class ConduitPlugin extends JavaPlugin {
         }
         unregisterCommand();
         unregisterPlaceholders();
+        if (registry != null) {
+            registry.close();
+        }
         Conduit.shutdown();
     }
 

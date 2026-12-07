@@ -6,10 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Plugin developers: once Conduit is disabled, a `ProviderRegistry` reference kept from before finds no provider, and its `register`, `subscribeProvider`, `whenProviderAvailable`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`. Its `unregister`, `unsubscribeProvider` and `unregisterInterceptor` do nothing.
+
 ### Fixed
 
 - EssentialsX and PlayerPoints bridges: a bridge that is disabled after Conduit, for example after `disablePlugin(Conduit)` at runtime, skips unregistration and disables without an error. It threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable`, and the server logged `Error occurred while disabling`.
 - Provider authors: `bridge-template`, the `conduit-economy` and `conduit-points` examples, and the `onDisable` samples in `bridges/README.md` and `CONDUIT_DESIGN.md` unregister only while `Conduit.isInitialized()` is true, so a provider built from them disables without an error after Conduit. They threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable` when Conduit was disabled first.
+- Server owners: disabling Conduit while providers are registered, for example with `disablePlugin(Conduit)` at runtime, retires every provider handle and removes every provider, subscription, caller token, interceptor and waiting `whenProviderAvailable` consumer at once, without publishing events. A provider that unregisters afterwards through a registry reference it kept, as Ledger does in its `onDisable`, no longer makes Conduit log `Publishing ProviderUnregisterEvent failed` and `Publishing ActiveProviderChangeEvent failed` with `IllegalPluginAccessException`. A normal server stop, where Conduit disables after the plugins that depend on it, publishes the same events as before.
 
 ## [0.4.0] - 2026-12-04
 

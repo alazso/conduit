@@ -44,24 +44,35 @@ import java.util.function.Consumer;
  *       its lifetime; the registry never re-routes it.
  *       {@link #getProvider(String)} resolves the handle as soon as
  *       {@code register} returns, on any thread.</li>
- *   <li><b>Retirement.</b> After {@link #unregister(Economy)} returns, and after
- *       the registrant plugin is disabled, the provider's handle is retired: a
- *       mutation or account lifecycle call on it completes with
- *       {@code Rejected(provider_retired)} without calling the provider, and a
- *       read completes exceptionally with
+ *   <li><b>Retirement.</b> After {@link #unregister(Economy)} returns, after
+ *       the registrant plugin is disabled, and after Conduit is disabled, the
+ *       provider's handle is retired: a mutation or account lifecycle call on
+ *       it completes with {@code Rejected(provider_retired)} without calling
+ *       the provider, and a read completes exceptionally with
  *       {@link so.alaz.conduit.api.exception.ProviderNotFoundException}. A call
  *       already handed to the provider completes with the provider's own
  *       outcome. A retired handle never switches to another backend.</li>
  *   <li><b>Change notification.</b> An
  *       {@link so.alaz.conduit.api.event.ActiveProviderChangeEvent} fires once
  *       per change of the active backend, for {@code Economy.class} only, with
- *       handles as payload, and also when the last provider leaves.</li>
+ *       handles as payload, and also when the last provider leaves. None fires
+ *       when Conduit is disabled.</li>
  *   <li><b>Purge.</b> When a plugin is disabled, Conduit removes its providers,
  *       its interceptors, its provider subscriptions and its caller token. A
  *       {@link #whenProviderAvailable} consumer has no owner and is not
  *       removed; it leaves the registry when it has run. A plugin that is not
  *       enabled cannot register a provider, a subscription, a caller or an
  *       interceptor: the call throws {@link IllegalStateException}.</li>
+ *   <li><b>Conduit disabled.</b> When the Conduit plugin is disabled, the
+ *       registry retires every handle and removes every provider, provider
+ *       subscription, caller token, interceptor and waiting
+ *       {@link #whenProviderAvailable} consumer. It publishes no event and
+ *       calls no consumer. A registry reference kept after that finds no
+ *       provider; {@code unregister}, {@link #unsubscribeProvider(Consumer)} and
+ *       {@link #unregisterInterceptor(EconomyTransactionInterceptor)} do
+ *       nothing, and {@code register}, {@link #subscribeProvider},
+ *       {@link #whenProviderAvailable}, {@link #registerCaller(Plugin)} and
+ *       {@link #registerInterceptor} throw {@link IllegalStateException}.</li>
  *   <li><b>Subscriptions.</b> {@link #subscribeProvider} keeps a consumer
  *       supplied with the current handle across provider changes;
  *       {@link #whenProviderAvailable} runs once.</li>
@@ -136,9 +147,10 @@ public interface ProviderRegistry {
      * @param provider the provider instance
      * @param plugin   the registering plugin
      * @param priority the service priority
-     * @throws IllegalStateException    if {@code plugin} is not enabled, or the
-     *                                  instance, or a provider with the same id
-     *                                  ignoring case, is already registered
+     * @throws IllegalStateException    if {@code plugin} is not enabled, Conduit
+     *                                  is disabled, or the instance, or a
+     *                                  provider with the same id ignoring case,
+     *                                  is already registered
      * @throws IllegalArgumentException if the provider requires a newer contract
      *                                  version than the running Conduit
      */
@@ -147,7 +159,7 @@ public interface ProviderRegistry {
 
     /**
      * Unregister an economy provider and retire its handle. Does nothing if the
-     * instance is not registered.
+     * instance is not registered or Conduit is disabled.
      *
      * @param provider the provider instance
      */
@@ -169,10 +181,10 @@ public interface ProviderRegistry {
      * @param <T>      the service type
      * @throws IllegalArgumentException if {@code provider} is not an instance of
      *                                  {@code service}
-     * @throws IllegalStateException    if {@code plugin} is not enabled, or the
-     *                                  instance, or an economy provider with the
-     *                                  same id ignoring case, is already
-     *                                  registered
+     * @throws IllegalStateException    if {@code plugin} is not enabled, Conduit
+     *                                  is disabled, or the instance, or an
+     *                                  economy provider with the same id
+     *                                  ignoring case, is already registered
      * @deprecated for {@link Economy} providers; use
      *             {@link #register(Economy, Plugin, ServicePriority)}
      */
@@ -202,6 +214,7 @@ public interface ProviderRegistry {
      * @param service  the service type of interest
      * @param consumer the consumer of the provider
      * @param <T>      the service type
+     * @throws IllegalStateException if Conduit is disabled
      */
     <T> void whenProviderAvailable(@NotNull Class<T> service, @NotNull Consumer<T> consumer);
 
@@ -243,7 +256,8 @@ public interface ProviderRegistry {
      * @param plugin   the subscribing plugin
      * @param consumer the consumer of each handle
      * @param <T>      the service type
-     * @throws IllegalStateException if {@code plugin} is not enabled
+     * @throws IllegalStateException if {@code plugin} is not enabled or Conduit
+     *                               is disabled
      */
     @ApiStatus.AvailableSince("1.1.0")
     <T extends Economy> void subscribeProvider(@NotNull Class<T> service, @NotNull Plugin plugin, @NotNull Consumer<T> consumer);
@@ -266,7 +280,8 @@ public interface ProviderRegistry {
      *
      * @param plugin the calling plugin
      * @return a caller token tied to the plugin's identity
-     * @throws IllegalStateException if {@code plugin} is not enabled
+     * @throws IllegalStateException if {@code plugin} is not enabled or Conduit
+     *                               is disabled
      */
     @NotNull CallerToken registerCaller(@NotNull Plugin plugin);
 
@@ -276,7 +291,8 @@ public interface ProviderRegistry {
      * @param interceptor the interceptor
      * @param plugin      the registering plugin
      * @param priority    the interceptor priority (highest runs first)
-     * @throws IllegalStateException if {@code plugin} is not enabled
+     * @throws IllegalStateException if {@code plugin} is not enabled or Conduit
+     *                               is disabled
      */
     void registerInterceptor(@NotNull EconomyTransactionInterceptor interceptor, @NotNull Plugin plugin, @NotNull ServicePriority priority);
 
