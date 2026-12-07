@@ -7,6 +7,7 @@ import org.black_ixx.playerpoints.PlayerPointsAPI;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.jetbrains.annotations.Nullable;
 
 import so.alaz.conduit.api.Conduit;
 
@@ -20,7 +21,9 @@ import java.util.concurrent.Executor;
  * calls {@link Conduit#runtimeApiVersion()}, which Conduit 0.3.x does not have;
  * a {@link LinkageError} there disables the bridge before any 1.1 type is
  * used. Registration is the last step of {@code onEnable} and unregistration
- * the first step of {@code onDisable}.
+ * the first step of {@code onDisable}. Unregistration is skipped when the
+ * Conduit runtime is not initialised, which is the case when Conduit was
+ * disabled before the bridge.
  */
 public final class PlayerPointsBridgePlugin extends JavaPlugin {
 
@@ -65,7 +68,17 @@ public final class PlayerPointsBridgePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (economy != null) {
+        unregister(economy);
+    }
+
+    /**
+     * Unregister {@code economy} from the Conduit registry. Does nothing when
+     * {@code economy} is {@code null} or the Conduit runtime is not initialised.
+     *
+     * @param economy the registered provider, or {@code null} if none was registered
+     */
+    static void unregister(@Nullable PlayerPointsEconomy economy) {
+        if (economy != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(economy);
         }
     }

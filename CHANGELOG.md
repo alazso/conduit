@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- EssentialsX and PlayerPoints bridges: a bridge that is disabled after Conduit, for example after `disablePlugin(Conduit)` at runtime, skips unregistration and disables without an error. It threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable`, and the server logged `Error occurred while disabling`.
+
 ## [0.4.0] - 2026-12-04
 
 Conduit 0.4.0 implements contract 1.1 and is a breaking release for plugins that call Conduit and for economy providers. `README.md` has a section "Upgrading from 0.3.x to 0.4.0", and `bridges/README.md` has the packaging and enable rule for providers.
