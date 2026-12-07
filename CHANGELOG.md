@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Plugin developers: once Conduit is disabled, a `ProviderRegistry` reference kept from before finds no provider, and its `register`, `subscribeProvider`, `whenProviderAvailable`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`. Its `unregister`, `unsubscribeProvider` and `unregisterInterceptor` do nothing.
 - Plugin developers: the javadoc of `ProviderRegistry.whenProviderAvailable` and `Conduit.whenProviderAvailable` states where the consumer runs and where its exception goes. With a provider present, the consumer runs on the calling thread before the method returns, and its exception reaches the caller. Otherwise it runs later, on the thread of the registry change that made a provider present, and its exception is logged at `WARNING` and does not leave that call. The behaviour is unchanged.
+- Server owners: `README.md` and `bridges/README.md` list the servers Conduit 0.4.0 and its bridges ran on, all on Java 25.0.2: Paper 26.3 build 262 and Paper 26.1.2 build 66 with Conduit and the EssentialsX bridge (EssentialsX 2.22.0), Paper 26.3 build 262 and Folia 26.3 build 28 with Conduit and the PlayerPoints bridge (PlayerPoints 3.3.5). Folia 26.3 build 28 refuses to load EssentialsX, Vault and the EssentialsX bridge. They said that nothing had been run on Folia.
 
 ### Fixed
 

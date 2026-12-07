@@ -58,7 +58,7 @@ Conduit covers one domain, economy: exact amounts, asynchronous calls, typed out
 
 **Fail loudly, fail fast.** A misconfigured or missing provider throws a clear, descriptive exception immediately rather than silently returning `false` or `0`. A failed read fails its future; an unknown balance is never reported as zero.
 
-**Paper only.** Conduit and its bridges ship `paper-plugin.yml` descriptors and use Paper APIs. Folia support is declared and not yet proven on a server (section 8).
+**Paper only.** Conduit and its bridges ship `paper-plugin.yml` descriptors and use Paper APIs. Conduit 0.4.0 ran on Paper 26.3, Paper 26.1.2 and Folia 26.3 (section 8).
 
 **Zero dead weight.** No bridges for abandoned plugins. No compile-time dependencies on decade-old JARs. Bridges are community-contributed and hot-pluggable.
 
@@ -1252,7 +1252,7 @@ Paper is the target platform. Conduit uses:
 
 ### Folia Support
 
-Conduit's descriptor declares `folia-supported: true`, and the core schedules its own work through the async and global region schedulers. No Conduit build has run on a Folia server, so Folia support is declared and unproven until a server test covers it. Of the bridges, PlayerPoints and the template declare Folia support and EssentialsX does not (`bridges/README.md`).
+Conduit's descriptor declares `folia-supported: true`, and the core schedules its own work through the async and global region schedulers. Conduit 0.4.0 ran on Folia 26.3 build 28, Paper 26.3 build 262 and Paper 26.1.2 build 66, on Java 25.0.2. Of the bridges, PlayerPoints and the template declare Folia support and EssentialsX does not; the PlayerPoints bridge ran on Folia 26.3 build 28, which refuses to load EssentialsX and the EssentialsX bridge (`bridges/README.md`).
 
 The threading rules that matter on Folia hold on Paper as well: the dispatch layer runs interceptors and calls the provider on the submitting thread (a region or entity thread on Folia), events are asynchronous, and the thread that completes a mutation future is provider-defined. A consumer hops to the right region or entity thread itself before touching world state.
 
