@@ -20,4 +20,5 @@ Thumbs.db
 
 # Local design notes (not published)
 ops/
+CONDUIT_DESIGN.md
 .tmp-pp/build.gradle
