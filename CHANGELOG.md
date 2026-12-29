@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
 ### Changed
 
 - Plugin developers: once Conduit is disabled, a `ProviderRegistry` reference kept from before finds no provider, and its `register`, `subscribeProvider`, `whenProviderAvailable`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`. Its `unregister`, `unsubscribeProvider` and `unregisterInterceptor` do nothing.
@@ -172,6 +174,7 @@ Conduit 0.4.0 implements contract 1.1 and is a breaking release for plugins that
 - A transfer through Conduit from an account to itself throws `IllegalArgumentException`. It no longer reaches the provider, the interceptors or the transaction events, so it cannot change a balance or be recorded as a transfer. This covers `transfer` with and without a reason, the per-currency `transfer` and `transferIdempotent`.
 - The `conduit-api` dependency line in `README.md` names the current version (it named `0.2.3`). `./gradlew check` now runs `verifyReadmeVersion`, which fails when a `so.alaz.conduit` coordinate in `README.md` differs from the version in `gradle.properties`.
 
-[Unreleased]: https://github.com/alazso/Conduit/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/alazso/Conduit/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/alazso/Conduit/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/alazso/Conduit/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/alazso/Conduit/compare/v0.3.4...v0.3.5
