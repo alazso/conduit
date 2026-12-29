@@ -11,7 +11,7 @@
 [![Paper](https://img.shields.io/badge/server-Paper%2FFolia%2026.1%2B-blue?style=flat-square)](https://papermc.io/)
 [![Stars](https://img.shields.io/github/stars/alazso/Conduit?style=flat-square)](https://github.com/alazso/Conduit/stargazers)
 
-[**Docs**](https://alaz.so/conduit/docs) · [**Developer Guide**](https://alaz.so/conduit/developers)
+[**Docs**](https://alaz.so/conduit/docs) · [**Developer Guide**](https://alaz.so/conduit/docs/consumer-guide)
 
 </div>
 
@@ -38,7 +38,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("so.alaz.conduit:conduit-api:0.4.0")
+    compileOnly("so.alaz.conduit:conduit-api:0.4.1")
 }
 ```
 
@@ -298,7 +298,7 @@ That runs the full test suite and enforces the JaCoCo coverage gate.
 ## Documentation
 
 - **[User and operator docs](https://alaz.so/conduit/docs)**: installation, commands, configuration
-- **[Developer guide](https://alaz.so/conduit/developers)**: building plugins and bridges against the API *(coming soon)*
+- **[Developer guide](https://alaz.so/conduit/docs/consumer-guide)**: building plugins against the API, with the [provider guide](https://alaz.so/conduit/docs/provider-guide) and [building a bridge](https://alaz.so/conduit/docs/building-a-bridge) for economy providers and bridges
 
 ## Contributing
 

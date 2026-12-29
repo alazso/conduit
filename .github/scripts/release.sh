@@ -277,7 +277,7 @@ ${changes}
 
 ### Bridges
 
-A bridge is its own plugin jar. Put it in \`plugins/\` next to \`conduit-${version}.jar\` and the plugin it bridges. Neither Conduit nor a bridge has been run on a Folia server.
+A bridge is its own plugin jar. Put it in \`plugins/\` next to \`conduit-${version}.jar\` and the plugin it bridges. The Limits column gives each bridge's \`folia-supported\` flag, and \`README.md\` lists the servers each jar ran on.
 
 | File | Requires | Limits |
 | --- | --- | --- |

@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
 ### Changed
 
 - Plugin developers: once Conduit is disabled, a `ProviderRegistry` reference kept from before finds no provider, and its `register`, `subscribeProvider`, `whenProviderAvailable`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`. Its `unregister`, `unsubscribeProvider` and `unregisterInterceptor` do nothing.
@@ -14,9 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- EssentialsX and PlayerPoints bridges: a bridge that is disabled after Conduit, for example after `disablePlugin(Conduit)` at runtime, skips unregistration and disables without an error. It threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable`, and the server logged `Error occurred while disabling`.
+- EssentialsX and PlayerPoints bridges: a bridge that is disabled after Conduit, for example after `disablePlugin(Conduit)` at runtime, skips unregistration and disables without an error. It threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable`, and the server logged `Error occurred while disabling`. The EssentialsX bridge now also runs the balance changes still waiting for the main thread, so every future it returned completes; the exception had stopped it before it ran them.
 - Provider authors: `bridge-template`, the `conduit-economy` and `conduit-points` examples, and the `onDisable` samples in `bridges/README.md` and `CONDUIT_DESIGN.md` unregister only while `Conduit.isInitialized()` is true, so a provider built from them disables without an error after Conduit. They threw `IllegalStateException: Conduit runtime is not initialised` from `onDisable` when Conduit was disabled first.
 - Server owners: disabling Conduit while providers are registered, for example with `disablePlugin(Conduit)` at runtime, retires every provider handle and removes every provider, subscription, caller token, interceptor and waiting `whenProviderAvailable` consumer at once, without publishing events. A provider that unregisters afterwards through a registry reference it kept, as Ledger does in its `onDisable`, no longer makes Conduit log `Publishing ProviderUnregisterEvent failed` and `Publishing ActiveProviderChangeEvent failed` with `IllegalPluginAccessException`. A normal server stop, where Conduit disables after the plugins that depend on it, publishes the same events as before.
+- The Developer Guide links in `README.md` open the consumer guide on the docs site, and the Documentation section links the provider guide and the bridge guide. They pointed to `alaz.so/conduit/developers`, which does not exist.
 
 ## [0.4.0] - 2026-12-04
 
@@ -171,6 +174,7 @@ Conduit 0.4.0 implements contract 1.1 and is a breaking release for plugins that
 - A transfer through Conduit from an account to itself throws `IllegalArgumentException`. It no longer reaches the provider, the interceptors or the transaction events, so it cannot change a balance or be recorded as a transfer. This covers `transfer` with and without a reason, the per-currency `transfer` and `transferIdempotent`.
 - The `conduit-api` dependency line in `README.md` names the current version (it named `0.2.3`). `./gradlew check` now runs `verifyReadmeVersion`, which fails when a `so.alaz.conduit` coordinate in `README.md` differs from the version in `gradle.properties`.
 
-[Unreleased]: https://github.com/alazso/Conduit/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/alazso/Conduit/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/alazso/Conduit/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/alazso/Conduit/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/alazso/Conduit/compare/v0.3.4...v0.3.5

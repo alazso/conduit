@@ -376,8 +376,8 @@ grep -q "conduit-bridge-essentialsx-${VERSION}.jar" <<< "$NOTES" || fail "notes 
 grep -q "conduit-bridge-playerpoints-${VERSION}.jar" <<< "$NOTES" || fail "notes list the PlayerPoints bridge"
 grep -q "folia-supported: false" <<< "$NOTES" || fail "notes carry the EssentialsX Folia flag"
 grep -q "conduit-test-fixtures:${VERSION}" <<< "$NOTES" || fail "notes name the fixtures coordinate"
-grep -q "Neither Conduit nor a bridge has been run on a Folia server" <<< "$NOTES" \
-  || fail "notes state that nothing has been run on Folia"
+grep -q "lists the servers each jar ran on" <<< "$NOTES" \
+  || fail "notes point to README.md for the servers each jar ran on"
 grep -q "$(env -u MAVEN_BASE bash "$SCRIPT" maven-base "$VERSION")" <<< "$(env -u MAVEN_BASE bash "$SCRIPT" notes "$VERSION")" \
   || fail "notes name the releases repository for a release version"
 grep -q "https://repo.alaz.so/snapshots" <<< "$(env -u MAVEN_BASE bash "$SCRIPT" notes "$SNAPSHOT")" \
